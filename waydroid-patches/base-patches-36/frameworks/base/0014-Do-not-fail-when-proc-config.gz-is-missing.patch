@@ -9,7 +9,7 @@ Signed-off-by: SupeChicken666 <me@supechicken666.dev>
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/core/jni/android_os_Debug.cpp b/core/jni/android_os_Debug.cpp
-index 8cf9c6af2653..1ead95c626e1 100644
+index 8cf9c6af2..1ead95c62 100644
 --- a/core/jni/android_os_Debug.cpp
 +++ b/core/jni/android_os_Debug.cpp
 @@ -796,7 +796,12 @@ static jboolean android_os_Debug_isVmapStack(JNIEnv *env, jobject clazz)

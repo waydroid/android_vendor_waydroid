@@ -10,7 +10,7 @@ Signed-off-by: SupeChicken666 <me@supechicken666.dev>
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/services/core/java/com/android/server/display/mode/DisplayModeDirector.java b/services/core/java/com/android/server/display/mode/DisplayModeDirector.java
-index b14448356585..86e6b87b36ba 100644
+index b14448356..86e6b87b3 100644
 --- a/services/core/java/com/android/server/display/mode/DisplayModeDirector.java
 +++ b/services/core/java/com/android/server/display/mode/DisplayModeDirector.java
 @@ -1168,7 +1168,7 @@ public class DisplayModeDirector {

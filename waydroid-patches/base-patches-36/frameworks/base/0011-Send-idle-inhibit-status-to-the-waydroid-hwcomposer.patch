@@ -10,7 +10,7 @@ Change-Id: Ib95ff6578c873ebe8926a4b18507742f0f8f6799
  2 files changed, 31 insertions(+), 2 deletions(-)
 
 diff --git a/services/core/Android.bp b/services/core/Android.bp
-index e08be355a068..201473ef4f1b 100644
+index e08be355a..201473ef4 100644
 --- a/services/core/Android.bp
 +++ b/services/core/Android.bp
 @@ -252,6 +252,7 @@ java_library_static {
@@ -22,7 +22,7 @@ index e08be355a068..201473ef4f1b 100644
      javac_shard_size: 50,
      javacflags: [
 diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
-index 27427724f0c3..96860526c9cf 100644
+index 27427724f..96860526c 100644
 --- a/services/core/java/com/android/server/wm/DisplayContent.java
 +++ b/services/core/java/com/android/server/wm/DisplayContent.java
 @@ -269,6 +269,8 @@ import com.android.server.wm.utils.RotationCache;

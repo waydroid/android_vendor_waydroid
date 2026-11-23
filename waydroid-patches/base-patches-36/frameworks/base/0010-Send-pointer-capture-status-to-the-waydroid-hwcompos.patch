@@ -10,7 +10,7 @@ Change-Id: I412da3851af5aa57d7352d662769533e4072a616
  2 files changed, 19 insertions(+), 1 deletion(-)
 
 diff --git a/Android.bp b/Android.bp
-index 939c2417a627..f32551c62505 100644
+index 939c2417a..f32551c62 100644
 --- a/Android.bp
 +++ b/Android.bp
 @@ -256,6 +256,9 @@ java_library {
@@ -24,7 +24,7 @@ index 939c2417a627..f32551c62505 100644
      sdk_version: "core_platform",
      installable: false,
 diff --git a/core/java/com/android/internal/policy/DecorView.java b/core/java/com/android/internal/policy/DecorView.java
-index fdc5631f4cb1..9d4527bc0b2a 100644
+index fdc5631f4..9d4527bc0 100644
 --- a/core/java/com/android/internal/policy/DecorView.java
 +++ b/core/java/com/android/internal/policy/DecorView.java
 @@ -73,6 +73,7 @@ import android.graphics.drawable.LayerDrawable;

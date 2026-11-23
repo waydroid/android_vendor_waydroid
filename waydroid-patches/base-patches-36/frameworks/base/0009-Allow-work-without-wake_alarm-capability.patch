@@ -9,7 +9,7 @@ Change-Id: Iac8fb5f98f7c7b4d833d459c87e309ccb0019211
  1 file changed, 20 insertions(+), 1 deletion(-)
 
 diff --git a/apex/jobscheduler/service/jni/com_android_server_alarm_AlarmManagerService.cpp b/apex/jobscheduler/service/jni/com_android_server_alarm_AlarmManagerService.cpp
-index 3247da766b8b..f3ab5a614f14 100644
+index 3247da766..f3ab5a614 100644
 --- a/apex/jobscheduler/service/jni/com_android_server_alarm_AlarmManagerService.cpp
 +++ b/apex/jobscheduler/service/jni/com_android_server_alarm_AlarmManagerService.cpp
 @@ -197,7 +197,26 @@ static jlong android_server_alarm_AlarmManagerService_init(JNIEnv*, jobject)

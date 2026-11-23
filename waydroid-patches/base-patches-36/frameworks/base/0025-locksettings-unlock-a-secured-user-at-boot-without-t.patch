@@ -15,7 +15,7 @@ Change-Id: Ia3aa30fe11e7af820be27b3759d28f2412bab6d4
  1 file changed, 63 insertions(+), 1 deletion(-)
 
 diff --git a/services/core/java/com/android/server/locksettings/LockSettingsService.java b/services/core/java/com/android/server/locksettings/LockSettingsService.java
-index 59e43c22a201..0f727fc02dc2 100644
+index 59e43c22a..0f727fc02 100644
 --- a/services/core/java/com/android/server/locksettings/LockSettingsService.java
 +++ b/services/core/java/com/android/server/locksettings/LockSettingsService.java
 @@ -176,6 +176,7 @@ import java.security.cert.CertificateException;

@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Mon, 23 Nov 2026 21:47:42 +0200
+Subject: [PATCH] libc: check property area access with open()
+
+access() is not mediated by AppArmor, so an area mapped before the
+process changed profile stayed mapped after a re-init. A real open()
+is checked by every LSM.
+
+Change-Id: I6666db0a09b612739c41a78f9ab0c40e47bb546d
+---
+ libc/system_properties/context_node.cpp | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/libc/system_properties/context_node.cpp b/libc/system_properties/context_node.cpp
+index 572bf97..37a1321 100644
+--- a/libc/system_properties/context_node.cpp
++++ b/libc/system_properties/context_node.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include "system_properties/context_node.h"
+ 
++#include <fcntl.h>
+ #include <limits.h>
+ #include <unistd.h>
+ 
+@@ -79,7 +80,12 @@ void ContextNode::ResetAccess() {
+ 
+ bool ContextNode::CheckAccess() {
+   PropertiesFilename filename(filename_, context_);
+-  return access(filename.c_str(), R_OK) == 0;
++  // A real open, not access(): AppArmor mediates open only, so access() would keep
++  // an area mapped after the label changes.
++  int fd = open(filename.c_str(), O_CLOEXEC | O_NOFOLLOW | O_RDONLY);
++  if (fd == -1) return false;
++  close(fd);
++  return true;
+ }
+ 
+ void ContextNode::Unmap() {

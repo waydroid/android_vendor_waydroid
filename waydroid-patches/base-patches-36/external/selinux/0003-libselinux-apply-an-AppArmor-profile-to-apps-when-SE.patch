@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Mon, 23 Nov 2026 21:47:42 +0200
+Subject: [PATCH] libselinux: apply an AppArmor profile to apps when SELinux is
+ off
+
+selinux_android_setcontext() looks up the app's SELinux domain as usual
+and switches to the AppArmor profile waydroid.<domain>. Without that
+profile the app stays unconfined, so hosts that load none are unaffected.
+
+Change-Id: I03b9733aadc0ccccfdcb5d96bdf73b413cd56397
+---
+ libselinux/src/android/android_device.c | 99 ++++++++++++++++++++++++-
+ 1 file changed, 98 insertions(+), 1 deletion(-)
+
+diff --git a/libselinux/src/android/android_device.c b/libselinux/src/android/android_device.c
+index 8c61c5e..a53eaad 100644
+--- a/libselinux/src/android/android_device.c
++++ b/libselinux/src/android/android_device.c
+@@ -85,6 +85,103 @@ int selinux_android_setcon(const char *con)
+ 	return __system_properties_init();
+ }
+ 
++/*
++ * Without SELinux, label app processes with an AppArmor profile named after the
++ * domain SELinux would give them: waydroid.<domain>. A missing profile leaves
++ * the app unconfined, so images keep working on hosts that load none.
++ */
++static int apparmor_open_current(int flags)
++{
++	char label[256];
++	ssize_t len;
++	int fd;
++
++	fd = open("/proc/thread-self/attr/apparmor/current", flags | O_CLOEXEC);
++	if (fd >= 0 || errno != ENOENT)
++		return fd;
++
++	/* Kernels before 5.1 only have the shared file; use it if AppArmor owns it */
++	fd = open("/proc/thread-self/attr/current", O_RDONLY | O_CLOEXEC);
++	if (fd < 0)
++		return -1;
++	len = read(fd, label, sizeof(label) - 1);
++	close(fd);
++	if (len <= 0)
++		return -1;
++	label[len] = '\0';
++	if (strncmp(label, "unconfined", 10) && !strstr(label, " (enforce)") &&
++	    !strstr(label, " (complain)")) {
++		errno = ENOENT;
++		return -1;
++	}
++	return open("/proc/thread-self/attr/current", flags | O_CLOEXEC);
++}
++
++static int apparmor_setcontext(uid_t uid, bool isSystemServer,
++			       const char *seinfo, const char *pkgname)
++{
++	static bool logged_missing;
++	char cmd[300], label[256];
++	const char *domain;
++	context_t ctx = NULL;
++	ssize_t len;
++	int fd, rc = -1;
++
++	if (isSystemServer)
++		return 0;
++
++	fd = apparmor_open_current(O_RDONLY);
++	if (fd < 0)
++		return 0;
++	len = read(fd, label, sizeof(label) - 1);
++	close(fd);
++	if (len <= 0)
++		return 0;
++	label[len] = '\0';
++
++	ctx = context_new("u:r:zygote:s0");
++	if (!ctx)
++		return -1;
++	rc = seapp_context_lookup(SEAPP_DOMAIN, uid, isSystemServer, seinfo, pkgname, ctx);
++	if (rc < 0)
++		goto out;
++	domain = context_type_get(ctx);
++
++	/*
++	 * Stack under a confined container. Replace plain unconfined, and an app
++	 * zygote's own profile, which allows the change with a change_profile rule.
++	 */
++	snprintf(cmd, sizeof(cmd), "%s waydroid.%s",
++		 strncmp(label, "unconfined", 10) && strncmp(label, "waydroid.", 9) ?
++		 "stack" : "changeprofile", domain);
++
++	rc = -1;
++	fd = apparmor_open_current(O_WRONLY);
++	if (fd < 0)
++		goto out;
++	if (write(fd, cmd, strlen(cmd)) < 0) {
++		if (errno == ENOENT) {
++			if (!logged_missing)
++				selinux_log(SELINUX_WARNING, "%s: no AppArmor profile waydroid.%s, "
++					    "app stays unconfined\n", __FUNCTION__, domain);
++			logged_missing = true;
++			rc = 0;
++		} else {
++			selinux_log(SELINUX_ERROR, "%s: \"%s\" failed: %s\n", __FUNCTION__,
++				    cmd, strerror(errno));
++		}
++		close(fd);
++		goto out;
++	}
++	close(fd);
++
++	/* Drop property areas the new profile cannot open, as setcon does */
++	rc = __system_properties_init();
++out:
++	context_free(ctx);
++	return rc;
++}
++
+ int selinux_android_setcontext(uid_t uid,
+ 			       bool isSystemServer,
+ 			       const char *seinfo,
+@@ -96,7 +193,7 @@ int selinux_android_setcontext(uid_t uid,
+ 	int rc = -1;
+ 
+ 	if (is_selinux_enabled() <= 0)
+-		return 0;
++		return apparmor_setcontext(uid, isSystemServer, seinfo, pkgname);
+ 
+ 	rc = getcon(&orig_ctx_str);
+ 	if (rc)

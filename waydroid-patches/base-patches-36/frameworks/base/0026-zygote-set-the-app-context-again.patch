@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Mon, 23 Nov 2026 21:47:51 +0200
+Subject: [PATCH] zygote: set the app context again
+
+Waydroid's libselinux now applies an AppArmor profile in
+selinux_android_setcontext() when SELinux is off, so call it again.
+
+Change-Id: I3475a1c3d04de63a296bd2504c6eed8c12f39897
+---
+ core/jni/com_android_internal_os_Zygote.cpp | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/core/jni/com_android_internal_os_Zygote.cpp b/core/jni/com_android_internal_os_Zygote.cpp
+index e94913075..1ab1e391b 100644
+--- a/core/jni/com_android_internal_os_Zygote.cpp
++++ b/core/jni/com_android_internal_os_Zygote.cpp
+@@ -2149,13 +2149,13 @@ static void SpecializeCommon(JNIEnv* env, uid_t uid, gid_t gid, jintArray gids,
+     __android_log_close();
+     AStatsSocket_close();
+ 
+-    // Disabled for Waydroid
+-    /*const char* se_info_ptr = se_info.has_value() ? se_info.value().c_str() : nullptr;
++    // Waydroid's libselinux applies an AppArmor profile here when SELinux is off
++    const char* se_info_ptr = se_info.has_value() ? se_info.value().c_str() : nullptr;
+ 
+     if (selinux_android_setcontext(uid, is_system_server, se_info_ptr, nice_name_ptr) == -1) {
+         fail_fn(CREATE_ERROR("selinux_android_setcontext(%d, %d, \"%s\", \"%s\") failed", uid,
+                              is_system_server, se_info_ptr, nice_name_ptr));
+-    }*/
++    }
+ 
+     // Make it easier to debug audit logs by setting the main thread's name to the
+     // nice name rather than "app_process".

@@ -16,7 +16,7 @@ Change-Id: Id84ed984c8669a65cac6429d776f1f7826b4246e
  1 file changed, 19 insertions(+), 4 deletions(-)
 
 diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java b/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java
-index 62c41395da57..a7975ce7c7d5 100644
+index 62c41395d..a7975ce7c 100644
 --- a/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java
 +++ b/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java
 @@ -1733,7 +1733,7 @@ public class KeyguardViewMediator implements CoreStartable,

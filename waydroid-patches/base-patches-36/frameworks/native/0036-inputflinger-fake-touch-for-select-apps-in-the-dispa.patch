@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Mon, 23 Nov 2026 21:47:33 +0200
+Subject: [PATCH] inputflinger: fake touch for select apps in the dispatcher
+
+Rewrite mouse presses to touchscreen for packages listed in
+persist.waydroid.fake_touch when the event is published to their window.
+This used to happen in ViewRootImpl, so every app read a Waydroid prop.
+
+Change-Id: Ie2c272ecbd7582ffbf36a8f2fc98b74ee72d39f9
+---
+ .../dispatcher/InputDispatcher.cpp            | 49 ++++++++++++++++---
+ .../inputflinger/dispatcher/InputDispatcher.h | 11 ++++-
+ 2 files changed, 51 insertions(+), 9 deletions(-)
+
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index b5e6b225..18481fe8 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -21,6 +21,8 @@
+ 
+ #include <android-base/chrono_utils.h>
+ #include <android-base/logging.h>
++#include <android-base/properties.h>
++#include <android-base/strings.h>
+ #include <android-base/stringprintf.h>
+ #include <android/os/IInputConstants.h>
+ #include <binder/Binder.h>
+@@ -41,6 +43,7 @@
+ 
+ #include <cerrno>
+ #include <cinttypes>
++#include <fnmatch.h>
+ #include <climits>
+ #include <cstddef>
+ #include <ctime>
+@@ -3796,11 +3799,40 @@ void InputDispatcher::dispatchPointerDownOutsideFocus(uint32_t source, int32_t a
+     postCommandLocked(std::move(command));
+ }
+ 
+-status_t InputDispatcher::publishMotionEvent(Connection& connection,
+-                                             DispatchEntry& dispatchEntry) const {
++bool InputDispatcher::shouldFakeTouchLocked(const Connection& connection) {
++    bool changed = false;
++    const char* value = mFakeTouchProp.Get(&changed);
++    if (changed) {
++        mFakeTouchPackages.clear();
++        for (auto& pattern : base::Split(value ? value : "", ",")) {
++            if (!pattern.empty()) mFakeTouchPackages.push_back(pattern);
++        }
++    }
++    if (mFakeTouchPackages.empty()) return false;
++
++    sp<WindowInfoHandle> window = mWindowInfos.findWindowHandle(connection.getToken());
++    if (window == nullptr) return false;
++    const std::string& packageName = window->getInfo()->packageName;
++    for (const auto& pattern : mFakeTouchPackages) {
++        if (fnmatch(pattern.c_str(), packageName.c_str(), 0) == 0) return true;
++    }
++    return false;
++}
++
++status_t InputDispatcher::publishMotionEvent(Connection& connection, DispatchEntry& dispatchEntry,
++                                             bool fakeTouch) const {
+     const EventEntry& eventEntry = *(dispatchEntry.eventEntry);
+     const MotionEntry& motionEntry = static_cast<const MotionEntry&>(eventEntry);
+ 
++    // Only presses are rewritten. The dispatcher keeps tracking the real source.
++    uint32_t source = motionEntry.source;
++    if (fakeTouch &&
++        (motionEntry.action == AMOTION_EVENT_ACTION_DOWN ||
++         motionEntry.action == AMOTION_EVENT_ACTION_MOVE ||
++         motionEntry.action == AMOTION_EVENT_ACTION_UP)) {
++        source = AINPUT_SOURCE_TOUCHSCREEN;
++    }
++
+     PointerCoords scaledCoords[MAX_POINTERS];
+     const PointerCoords* usingCoords = motionEntry.pointerCoords.data();
+ 
+@@ -3821,12 +3853,12 @@ status_t InputDispatcher::publishMotionEvent(Connection& connection,
+         }
+     }
+ 
+-    std::array<uint8_t, 32> hmac = getSignature(motionEntry, dispatchEntry);
++    std::array<uint8_t, 32> hmac = getSignature(motionEntry, dispatchEntry, source);
+ 
+     // Publish the motion event.
+     return connection.inputPublisher
+             .publishMotionEvent(dispatchEntry.seq, motionEntry.id, motionEntry.deviceId,
+-                                motionEntry.source, motionEntry.displayId, std::move(hmac),
++                                source, motionEntry.displayId, std::move(hmac),
+                                 motionEntry.action, motionEntry.actionButton,
+                                 dispatchEntry.resolvedMotionFlags.get(), motionEntry.metaState,
+                                 motionEntry.buttonState, motionEntry.classification,
+@@ -3884,7 +3916,8 @@ void InputDispatcher::startDispatchCycleLocked(nsecs_t currentTime,
+                         << "Publishing " << *dispatchEntry << " to "
+                         << connection->getInputChannelName();
+                 const MotionEntry& motionEntry = static_cast<const MotionEntry&>(eventEntry);
+-                status = publishMotionEvent(*connection, *dispatchEntry);
++                status = publishMotionEvent(*connection, *dispatchEntry,
++                                            shouldFakeTouchLocked(*connection));
+                 if (status == BAD_VALUE) {
+                     logDispatchStateLocked();
+                     LOG(FATAL) << "Publisher failed for " << motionEntry;
+@@ -3998,8 +4031,9 @@ std::array<uint8_t, 32> InputDispatcher::sign(const VerifiedInputEvent& event) c
+     return mHmacKeyManager.sign(start, size);
+ }
+ 
+-const std::array<uint8_t, 32> InputDispatcher::getSignature(
+-        const MotionEntry& motionEntry, const DispatchEntry& dispatchEntry) const {
++const std::array<uint8_t, 32> InputDispatcher::getSignature(const MotionEntry& motionEntry,
++                                                            const DispatchEntry& dispatchEntry,
++                                                            uint32_t source) const {
+     const int32_t actionMasked = MotionEvent::getActionMasked(motionEntry.action);
+     if (actionMasked != AMOTION_EVENT_ACTION_UP && actionMasked != AMOTION_EVENT_ACTION_DOWN) {
+         // Only sign events up and down events as the purely move events
+@@ -4009,6 +4043,7 @@ const std::array<uint8_t, 32> InputDispatcher::getSignature(
+ 
+     VerifiedMotionEvent verifiedEvent =
+             verifiedMotionEventFromMotionEntry(motionEntry, dispatchEntry.rawTransform);
++    verifiedEvent.source = source;
+     verifiedEvent.actionMasked = actionMasked;
+     verifiedEvent.flags = dispatchEntry.resolvedMotionFlags & VERIFIED_MOTION_EVENT_FLAGS;
+     return sign(verifiedEvent);
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.h b/services/inputflinger/dispatcher/InputDispatcher.h
+index 38237fbd..e8930f3b 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.h
++++ b/services/inputflinger/dispatcher/InputDispatcher.h
+@@ -38,6 +38,7 @@
+ #include "TouchedWindow.h"
+ #include "trace/InputTracerInterface.h"
+ 
++#include <android-base/properties.h>
+ #include <attestation/HmacKeyManager.h>
+ #include <ftl/flags.h>
+ #include <gui/InputApplication.h>
+@@ -592,7 +593,8 @@ private:
+ 
+     const HmacKeyManager mHmacKeyManager;
+     const std::array<uint8_t, 32> getSignature(const MotionEntry& motionEntry,
+-                                               const DispatchEntry& dispatchEntry) const;
++                                               const DispatchEntry& dispatchEntry,
++                                               uint32_t source) const;
+     const std::array<uint8_t, 32> getSignature(const KeyEntry& keyEntry,
+                                                const DispatchEntry& dispatchEntry) const;
+ 
+@@ -871,7 +873,12 @@ private:
+     void enqueueDispatchEntryLocked(const std::shared_ptr<Connection>& connection,
+                                     std::shared_ptr<const EventEntry>,
+                                     const InputTarget& inputTarget) REQUIRES(mLock);
+-    status_t publishMotionEvent(Connection& connection, DispatchEntry& dispatchEntry) const;
++    status_t publishMotionEvent(Connection& connection, DispatchEntry& dispatchEntry,
++                                bool fakeTouch) const;
++    // Waydroid: packages, as globs, whose pointer presses are delivered as touchscreen
++    android::base::CachedProperty mFakeTouchProp GUARDED_BY(mLock){"persist.waydroid.fake_touch"};
++    std::vector<std::string> mFakeTouchPackages GUARDED_BY(mLock);
++    bool shouldFakeTouchLocked(const Connection& connection) REQUIRES(mLock);
+     void startDispatchCycleLocked(nsecs_t currentTime,
+                                   const std::shared_ptr<Connection>& connection) REQUIRES(mLock);
+     void finishDispatchCycleLocked(nsecs_t currentTime,
