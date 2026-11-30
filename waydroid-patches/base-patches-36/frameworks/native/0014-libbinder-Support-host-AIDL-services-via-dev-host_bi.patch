@@ -30,7 +30,7 @@ Change-Id: I8bb1f1f79f11ffd990afbd8a74b01af6ace19f89
  17 files changed, 460 insertions(+), 104 deletions(-)
 
 diff --git a/libs/binder/BackendUnifiedServiceManager.cpp b/libs/binder/BackendUnifiedServiceManager.cpp
-index 7fbb00b102..9c8f11033a 100644
+index 7fbb00b1..9c8f1103 100644
 --- a/libs/binder/BackendUnifiedServiceManager.cpp
 +++ b/libs/binder/BackendUnifiedServiceManager.cpp
 @@ -20,11 +20,18 @@
@@ -212,7 +212,7 @@ index 7fbb00b102..9c8f11033a 100644
  }
  Status BackendUnifiedServiceManager::getDeclaredInstances(
 diff --git a/libs/binder/BackendUnifiedServiceManager.h b/libs/binder/BackendUnifiedServiceManager.h
-index 55a7f19a76..415941e8d8 100644
+index 55a7f19a..415941e8 100644
 --- a/libs/binder/BackendUnifiedServiceManager.h
 +++ b/libs/binder/BackendUnifiedServiceManager.h
 @@ -21,6 +21,8 @@
@@ -241,7 +241,7 @@ index 55a7f19a76..415941e8d8 100644
  
  android::binder::Status getInjectedAccessor(const std::string& name, android::os::Service* service);
 diff --git a/libs/binder/Binder.cpp b/libs/binder/Binder.cpp
-index 274d9b068a..5b27fa502c 100644
+index 274d9b06..5b27fa50 100644
 --- a/libs/binder/Binder.cpp
 +++ b/libs/binder/Binder.cpp
 @@ -100,6 +100,13 @@ BpBinder* IBinder::remoteBinder()
@@ -259,7 +259,7 @@ index 274d9b068a..5b27fa502c 100644
  {
      return false;
 diff --git a/libs/binder/BpBinder.cpp b/libs/binder/BpBinder.cpp
-index 2cdcad6e5a..7a7a9a02af 100644
+index 2cdcad6e..7a7a9a02 100644
 --- a/libs/binder/BpBinder.cpp
 +++ b/libs/binder/BpBinder.cpp
 @@ -21,6 +21,7 @@
@@ -505,7 +505,7 @@ index 2cdcad6e5a..7a7a9a02af 100644
  }
  
 diff --git a/libs/binder/Debug.cpp b/libs/binder/Debug.cpp
-index 9efd56c489..fc4dc8dea7 100644
+index 9efd56c4..fc4dc8de 100644
 --- a/libs/binder/Debug.cpp
 +++ b/libs/binder/Debug.cpp
 @@ -306,7 +306,8 @@ ssize_t getBinderKernelReferences(size_t count, uintptr_t* buf) {
@@ -519,7 +519,7 @@ index 9efd56c489..fc4dc8dea7 100644
          return 0;
      }
 diff --git a/libs/binder/IInterface.cpp b/libs/binder/IInterface.cpp
-index e7c8342428..dbf16cb253 100644
+index e7c83424..dbf16cb2 100644
 --- a/libs/binder/IInterface.cpp
 +++ b/libs/binder/IInterface.cpp
 @@ -17,6 +17,8 @@
@@ -550,10 +550,10 @@ index e7c8342428..dbf16cb253 100644
  // ---------------------------------------------------------------------------
  
 diff --git a/libs/binder/IPCThreadState.cpp b/libs/binder/IPCThreadState.cpp
-index 219722f028..e7ddcb4ad1 100644
+index 12c91aea..17c79025 100644
 --- a/libs/binder/IPCThreadState.cpp
 +++ b/libs/binder/IPCThreadState.cpp
-@@ -370,28 +370,39 @@ static pthread_mutex_t gTLSMutex = PTHREAD_MUTEX_INITIALIZER;
+@@ -369,28 +369,39 @@ static pthread_mutex_t gTLSMutex = PTHREAD_MUTEX_INITIALIZER;
  LIBBINDER_IGNORE_END()
  static std::atomic<bool> gHaveTLS(false);
  static pthread_key_t gTLS = 0;
@@ -599,7 +599,7 @@ index 219722f028..e7ddcb4ad1 100644
      }
      pthread_mutex_unlock(&gTLSMutex);
      goto restart;
-@@ -399,8 +410,15 @@ restart:
+@@ -398,8 +409,15 @@ restart:
  
  IPCThreadState* IPCThreadState::selfOrNull()
  {
@@ -617,7 +617,7 @@ index 219722f028..e7ddcb4ad1 100644
          IPCThreadState* st = (IPCThreadState*)pthread_getspecific(k);
          return st;
      }
-@@ -1053,6 +1071,14 @@ void IPCThreadState::expungeHandle(int32_t handle, IBinder* binder)
+@@ -1047,6 +1065,14 @@ void IPCThreadState::expungeHandle(int32_t handle, IBinder* binder)
      self()->mProcess->expungeHandle(handle, binder); // NOLINT
  }
  
@@ -632,7 +632,7 @@ index 219722f028..e7ddcb4ad1 100644
  status_t IPCThreadState::requestDeathNotification(int32_t handle, BpBinder* proxy)
  {
      mOut.writeInt32(BC_REQUEST_DEATH_NOTIFICATION);
-@@ -1130,8 +1156,8 @@ status_t IPCThreadState::removeFrozenStateChangeCallback(int32_t handle, BpBinde
+@@ -1124,8 +1150,8 @@ status_t IPCThreadState::removeFrozenStateChangeCallback(int32_t handle, BpBinde
      return NO_ERROR;
  }
  
@@ -643,7 +643,7 @@ index 219722f028..e7ddcb4ad1 100644
          mServingStackPointer(nullptr),
          mServingStackPointerGuard(nullptr),
          mWorkSource(kUnsetWorkSource),
-@@ -1141,8 +1167,9 @@ IPCThreadState::IPCThreadState()
+@@ -1135,8 +1161,9 @@ IPCThreadState::IPCThreadState()
          mIsProcessingPostWriteDerefs(false),
          mStrictModePolicy(0),
          mLastTransactionBinderFlags(0),
@@ -655,7 +655,7 @@ index 219722f028..e7ddcb4ad1 100644
      clearCaller();
      mHasExplicitIdentity = false;
      mIn.setDataCapacity(256);
-@@ -1236,18 +1263,20 @@ status_t IPCThreadState::waitForResponse(Parcel *reply, status_t *acquireResult)
+@@ -1230,18 +1257,20 @@ status_t IPCThreadState::waitForResponse(Parcel *reply, status_t *acquireResult)
                              tr.data_size,
                              reinterpret_cast<const binder_size_t*>(tr.data.ptr.offsets),
                              tr.offsets_size/sizeof(binder_size_t),
@@ -679,7 +679,7 @@ index 219722f028..e7ddcb4ad1 100644
                      continue;
                  }
              }
-@@ -1535,7 +1564,7 @@ status_t IPCThreadState::executeCommand(int32_t cmd)
+@@ -1529,7 +1558,7 @@ status_t IPCThreadState::executeCommand(int32_t cmd)
                  reinterpret_cast<const uint8_t*>(tr.data.ptr.buffer),
                  tr.data_size,
                  reinterpret_cast<const binder_size_t*>(tr.data.ptr.offsets),
@@ -688,7 +688,7 @@ index 219722f028..e7ddcb4ad1 100644
  
              const void* origServingStackPointer = mServingStackPointer;
              mServingStackPointer = __builtin_frame_address(0);
-@@ -1811,7 +1840,8 @@ void IPCThreadState::logExtendedError() {
+@@ -1805,7 +1834,8 @@ void IPCThreadState::logExtendedError() {
  }
  
  void IPCThreadState::freeBuffer(const uint8_t* data, size_t /*dataSize*/,
@@ -698,7 +698,7 @@ index 219722f028..e7ddcb4ad1 100644
      //ALOGI("Freeing parcel %p", &parcel);
      IF_LOG_COMMANDS() {
          std::ostringstream logStream;
-@@ -1820,7 +1850,7 @@ void IPCThreadState::freeBuffer(const uint8_t* data, size_t /*dataSize*/,
+@@ -1814,7 +1844,7 @@ void IPCThreadState::freeBuffer(const uint8_t* data, size_t /*dataSize*/,
          ALOGI("%s", message.c_str());
      }
      ALOG_ASSERT(data != NULL, "Called with NULL data");
@@ -708,7 +708,7 @@ index 219722f028..e7ddcb4ad1 100644
      state->mOut.writePointer((uintptr_t)data);
      state->flushIfNeeded();
 diff --git a/libs/binder/IServiceManager.cpp b/libs/binder/IServiceManager.cpp
-index 0a564aa0fb..e5255cdb4f 100644
+index 0a564aa0..e5255cdb 100644
 --- a/libs/binder/IServiceManager.cpp
 +++ b/libs/binder/IServiceManager.cpp
 @@ -558,14 +558,16 @@ void* openDeclaredPassthroughHal(const String16& interface, const String16& inst
@@ -752,7 +752,7 @@ index 0a564aa0fb..e5255cdb4f 100644
          Status onRegistration(const std::string& /*name*/,
                                const sp<IBinder>& binder) override {
 diff --git a/libs/binder/Parcel.cpp b/libs/binder/Parcel.cpp
-index b6284f28ce..82654000ee 100644
+index b6284f28..82654000 100644
 --- a/libs/binder/Parcel.cpp
 +++ b/libs/binder/Parcel.cpp
 @@ -101,10 +101,12 @@ using binder::borrowed_fd;
@@ -922,7 +922,7 @@ index b6284f28ce..82654000ee 100644
      mServiceFuzzing = false;
  }
 diff --git a/libs/binder/ProcessState.cpp b/libs/binder/ProcessState.cpp
-index b266bbace9..d405397ada 100644
+index b266bbac..d405397a 100644
 --- a/libs/binder/ProcessState.cpp
 +++ b/libs/binder/ProcessState.cpp
 @@ -58,6 +58,8 @@ const char* kDefaultDriver = "/dev/vndbinder";
@@ -1168,7 +1168,7 @@ index b266bbace9..d405397ada 100644
      unique_fd opened = open_driver(driver, &error);
  
 diff --git a/libs/binder/RpcState.cpp b/libs/binder/RpcState.cpp
-index 9574ea90a3..1833fa2e7e 100644
+index 9574ea90..1833fa2e 100644
 --- a/libs/binder/RpcState.cpp
 +++ b/libs/binder/RpcState.cpp
 @@ -770,11 +770,12 @@ status_t RpcState::transactInternal(const sp<RpcSession::RpcConnection>& connect
@@ -1201,7 +1201,7 @@ index 9574ea90a3..1833fa2e7e 100644
  
  // ACCORDING TO RPC BINDER PROTOCOL:
 diff --git a/libs/binder/include/binder/BpBinder.h b/libs/binder/include/binder/BpBinder.h
-index c466fa9ae5..bc8a26a29d 100644
+index c466fa9a..bc8a26a2 100644
 --- a/libs/binder/include/binder/BpBinder.h
 +++ b/libs/binder/include/binder/BpBinder.h
 @@ -98,6 +98,10 @@ public:
@@ -1250,7 +1250,7 @@ index c466fa9ae5..bc8a26a29d 100644
      explicit BpBinder(Handle&& handle);
      BpBinder(BinderHandle&& handle, int32_t trackedUid);
 diff --git a/libs/binder/include/binder/IBinder.h b/libs/binder/include/binder/IBinder.h
-index 48dfc99a7b..b0dede94db 100644
+index 48dfc99a..b0dede94 100644
 --- a/libs/binder/include/binder/IBinder.h
 +++ b/libs/binder/include/binder/IBinder.h
 @@ -341,6 +341,10 @@ public:
@@ -1265,7 +1265,7 @@ index 48dfc99a7b..b0dede94db 100644
      sp<IBinder> lookupOrCreateWeak(const void* objectID, object_make_func make,
                                     const void* makeArgs);
 diff --git a/libs/binder/include/binder/IInterface.h b/libs/binder/include/binder/IInterface.h
-index f7c6ce6b8d..00b6354576 100644
+index f7c6ce6b..00b63545 100644
 --- a/libs/binder/include/binder/IInterface.h
 +++ b/libs/binder/include/binder/IInterface.h
 @@ -30,6 +30,9 @@ public:
@@ -1279,7 +1279,7 @@ index f7c6ce6b8d..00b6354576 100644
  protected:
      virtual                     ~IInterface();
 diff --git a/libs/binder/include/binder/IPCThreadState.h b/libs/binder/include/binder/IPCThreadState.h
-index 83f8b6037b..bac2e98126 100644
+index 83f8b603..bac2e981 100644
 --- a/libs/binder/include/binder/IPCThreadState.h
 +++ b/libs/binder/include/binder/IPCThreadState.h
 @@ -40,7 +40,9 @@ public:
@@ -1327,7 +1327,7 @@ index 83f8b6037b..bac2e98126 100644
              // This is used and managed by BinderObserver
              std::shared_ptr<BinderStatsSpscQueue> mBinderStatsQueue;
 diff --git a/libs/binder/include/binder/Parcel.h b/libs/binder/include/binder/Parcel.h
-index a9da8fdfe7..a027c4df83 100644
+index a9da8fdf..a027c4df 100644
 --- a/libs/binder/include/binder/Parcel.h
 +++ b/libs/binder/include/binder/Parcel.h
 @@ -70,8 +70,14 @@ public:
@@ -1377,7 +1377,7 @@ index a9da8fdfe7..a027c4df83 100644
  
  #ifndef BINDER_DISABLE_BLOB
 diff --git a/libs/binder/include/binder/ProcessState.h b/libs/binder/include/binder/ProcessState.h
-index 7c647d902b..0cc56958dc 100644
+index 7c647d90..0cc56958 100644
 --- a/libs/binder/include/binder/ProcessState.h
 +++ b/libs/binder/include/binder/ProcessState.h
 @@ -46,11 +46,15 @@ class BinderObserver;

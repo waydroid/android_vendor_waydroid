@@ -9,7 +9,7 @@ Change-Id: Ia7580cec2e4c89f8de7768361ad9852374991fda
  1 file changed, 5 insertions(+), 5 deletions(-)
 
 diff --git a/libs/ui/GraphicBufferMapper.cpp b/libs/ui/GraphicBufferMapper.cpp
-index 7b5a27d9e1..e9567a4ad8 100644
+index 7b5a27d9..e9567a4a 100644
 --- a/libs/ui/GraphicBufferMapper.cpp
 +++ b/libs/ui/GraphicBufferMapper.cpp
 @@ -93,9 +93,9 @@ void GraphicBufferMapper::dumpBufferToSystemLog(buffer_handle_t bufferHandle, bo

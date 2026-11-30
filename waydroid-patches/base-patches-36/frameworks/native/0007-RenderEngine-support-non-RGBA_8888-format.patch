@@ -15,7 +15,7 @@ Change-Id: I395db8605b37c4fcf47397ef8866cc64c66674c5
  1 file changed, 10 insertions(+), 4 deletions(-)
 
 diff --git a/libs/renderengine/skia/SkiaGLRenderEngine.cpp b/libs/renderengine/skia/SkiaGLRenderEngine.cpp
-index 291177d433..3059cc92d2 100644
+index 291177d4..3059cc92 100644
 --- a/libs/renderengine/skia/SkiaGLRenderEngine.cpp
 +++ b/libs/renderengine/skia/SkiaGLRenderEngine.cpp
 @@ -207,7 +207,7 @@ std::unique_ptr<SkiaGLRenderEngine> SkiaGLRenderEngine::create(

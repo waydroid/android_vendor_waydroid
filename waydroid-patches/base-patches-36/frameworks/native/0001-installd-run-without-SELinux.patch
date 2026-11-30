@@ -13,7 +13,7 @@ Change-Id: I85981dcdec8030a20309c79cfd2628fb30d53197
  create mode 100644 cmds/installd/otapreopt_chroot.cpp
 
 diff --git a/cmds/installd/Android.bp b/cmds/installd/Android.bp
-index 694d7458e8..e85a71bb71 100644
+index 694d7458..e85a71bb 100644
 --- a/cmds/installd/Android.bp
 +++ b/cmds/installd/Android.bp
 @@ -32,6 +32,7 @@ cc_defaults {
@@ -25,7 +25,7 @@ index 694d7458e8..e85a71bb71 100644
      srcs: [
          "CacheItem.cpp",
 diff --git a/cmds/installd/InstalldNativeService.cpp b/cmds/installd/InstalldNativeService.cpp
-index b4ad289e12..acddab9dac 100644
+index b4ad289e..acddab9d 100644
 --- a/cmds/installd/InstalldNativeService.cpp
 +++ b/cmds/installd/InstalldNativeService.cpp
 @@ -520,9 +520,14 @@ private:
@@ -189,7 +189,7 @@ index b4ad289e12..acddab9dac 100644
          // Create the given sub-directory as well as any nonexistent parent directories.
          std::filesystem::path current_path(oat_dir);
 diff --git a/cmds/installd/dexopt.cpp b/cmds/installd/dexopt.cpp
-index fe13aeb204..fea6e05e1b 100644
+index fe13aeb2..fea6e05e 100644
 --- a/cmds/installd/dexopt.cpp
 +++ b/cmds/installd/dexopt.cpp
 @@ -1785,7 +1785,7 @@ static std::string format_dexopt_error(int status, const char* dex_path) {
@@ -219,7 +219,7 @@ index fe13aeb204..fea6e05e1b 100644
      // Create a swap file if necessary.
 diff --git a/cmds/installd/otapreopt_chroot.cpp b/cmds/installd/otapreopt_chroot.cpp
 new file mode 100644
-index 0000000000..6e9b310590
+index 00000000..6e9b3105
 --- /dev/null
 +++ b/cmds/installd/otapreopt_chroot.cpp
 @@ -0,0 +1,393 @@

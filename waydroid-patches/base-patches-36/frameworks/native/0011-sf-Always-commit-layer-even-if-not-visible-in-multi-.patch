@@ -11,7 +11,7 @@ Change-Id: I4f3a8930181db093db82c84e72bb5bcbbe41f577
  2 files changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
-index 5a4cfcd389..f319936a03 100644
+index 5a4cfcd3..f319936a 100644
 --- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
 +++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
 @@ -20,6 +20,9 @@
@@ -34,7 +34,7 @@ index 5a4cfcd389..f319936a03 100644
  
  // This template factory function standardizes the implementation details of the
 diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services/surfaceflinger/CompositionEngine/src/Output.cpp
-index 68092957ef..7e6126d008 100644
+index 68092957..7e6126d0 100644
 --- a/services/surfaceflinger/CompositionEngine/src/Output.cpp
 +++ b/services/surfaceflinger/CompositionEngine/src/Output.cpp
 @@ -714,7 +714,7 @@ void Output::ensureOutputLayerIfVisible(sp<compositionengine::LayerFE>& layerFE,

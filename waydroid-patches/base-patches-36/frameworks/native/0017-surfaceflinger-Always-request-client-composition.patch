@@ -12,7 +12,7 @@ without a target.
  1 file changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/services/surfaceflinger/CompositionEngine/src/Display.cpp b/services/surfaceflinger/CompositionEngine/src/Display.cpp
-index 5144c967ed..39421d776b 100644
+index 5144c967..39421d77 100644
 --- a/services/surfaceflinger/CompositionEngine/src/Display.cpp
 +++ b/services/surfaceflinger/CompositionEngine/src/Display.cpp
 @@ -303,7 +303,10 @@ void Display::applyCompositionStrategy(const std::optional<DeviceRequestedChange

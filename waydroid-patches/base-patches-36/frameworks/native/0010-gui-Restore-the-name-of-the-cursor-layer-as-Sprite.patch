@@ -14,7 +14,7 @@ Signed-off-by: SupeChicken666 <me@supechicken666.dev>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/libs/gui/SurfaceControl.cpp b/libs/gui/SurfaceControl.cpp
-index 550f7bbd9a..6d2582eb6e 100644
+index 550f7bbd..6d2582eb 100644
 --- a/libs/gui/SurfaceControl.cpp
 +++ b/libs/gui/SurfaceControl.cpp
 @@ -139,7 +139,7 @@ sp<Surface> SurfaceControl::generateSurfaceLocked()

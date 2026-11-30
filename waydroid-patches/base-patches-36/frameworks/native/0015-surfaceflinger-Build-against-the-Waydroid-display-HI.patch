@@ -19,7 +19,7 @@ which the surfaceflinger unit tests no longer build.
  5 files changed, 9 insertions(+)
 
 diff --git a/services/surfaceflinger/Android.bp b/services/surfaceflinger/Android.bp
-index 0944f0ac6d..0ac782759f 100644
+index 0944f0ac..0ac78275 100644
 --- a/services/surfaceflinger/Android.bp
 +++ b/services/surfaceflinger/Android.bp
 @@ -27,6 +27,9 @@ cc_aconfig_library {
@@ -33,7 +33,7 @@ index 0944f0ac6d..0ac782759f 100644
          "-DANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION",
          "-DLOG_TAG=\"SurfaceFlinger\"",
 diff --git a/services/surfaceflinger/DisplayHardware/HidlComposerHal.cpp b/services/surfaceflinger/DisplayHardware/HidlComposerHal.cpp
-index 1fc09e8cde..461794b214 100644
+index 1fc09e8c..461794b2 100644
 --- a/services/surfaceflinger/DisplayHardware/HidlComposerHal.cpp
 +++ b/services/surfaceflinger/DisplayHardware/HidlComposerHal.cpp
 @@ -22,6 +22,7 @@
@@ -45,7 +45,7 @@ index 1fc09e8cde..461794b214 100644
  #include <aidl/android/hardware/graphics/common/DisplayHotplugEvent.h>
  #include <android/binder_manager.h>
 diff --git a/services/surfaceflinger/DisplayHardware/HidlComposerHal.h b/services/surfaceflinger/DisplayHardware/HidlComposerHal.h
-index 2cca6d89ad..75f1de6a1e 100644
+index 2cca6d89..75f1de6a 100644
 --- a/services/surfaceflinger/DisplayHardware/HidlComposerHal.h
 +++ b/services/surfaceflinger/DisplayHardware/HidlComposerHal.h
 @@ -18,6 +18,7 @@
@@ -57,7 +57,7 @@ index 2cca6d89ad..75f1de6a1e 100644
  #include <string>
  #include <unordered_map>
 diff --git a/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockComposer.h b/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockComposer.h
-index bd163555a2..cc59507eab 100644
+index bd163555..cc59507e 100644
 --- a/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockComposer.h
 +++ b/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockComposer.h
 @@ -125,6 +125,8 @@ public:
@@ -70,7 +70,7 @@ index bd163555a2..cc59507eab 100644
      MOCK_METHOD3(setLayerColorTransform, Error(Display, Layer, const float*));
      MOCK_METHOD4(getDisplayedContentSamplingAttributes,
 diff --git a/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockHWC2.h b/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockHWC2.h
-index 8974ee8297..6175350fb4 100644
+index 8974ee82..6175350f 100644
 --- a/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockHWC2.h
 +++ b/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockHWC2.h
 @@ -160,6 +160,8 @@ public:

@@ -19,7 +19,7 @@ it is attached to one.
  2 files changed, 15 insertions(+)
 
 diff --git a/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp b/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
-index 8c8f6e499c..07e5ad04a3 100644
+index 8c8f6e49..07e5ad04 100644
 --- a/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
 +++ b/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
 @@ -885,6 +885,15 @@ void OutputLayer::writeBufferStateToHWC(HWC2::Layer* hwcLayer,
@@ -39,7 +39,7 @@ index 8c8f6e499c..07e5ad04a3 100644
          error != hal::Error::NONE) {
          ALOGE("[%s] Failed to set buffer %p: %s (%d)", getLayerFE().getDebugName(),
 diff --git a/services/surfaceflinger/DisplayHardware/HWC2.cpp b/services/surfaceflinger/DisplayHardware/HWC2.cpp
-index 86223a9463..59202af2dd 100644
+index 86223a94..59202af2 100644
 --- a/services/surfaceflinger/DisplayHardware/HWC2.cpp
 +++ b/services/surfaceflinger/DisplayHardware/HWC2.cpp
 @@ -1151,12 +1151,18 @@ Error Layer::setPictureProfileHandle(const PictureProfileHandle& handle) {

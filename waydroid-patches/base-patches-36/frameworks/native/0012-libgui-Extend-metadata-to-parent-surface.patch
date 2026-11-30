@@ -13,7 +13,7 @@ Change-Id: I3aa832a3d4ac30aa09a3ecbb48c494f1f480c3aa
  1 file changed, 4 insertions(+)
 
 diff --git a/libs/gui/SurfaceComposerClient.cpp b/libs/gui/SurfaceComposerClient.cpp
-index 8546b0c361..c22e9f0d7b 100644
+index 8546b0c3..c22e9f0d 100644
 --- a/libs/gui/SurfaceComposerClient.cpp
 +++ b/libs/gui/SurfaceComposerClient.cpp
 @@ -1468,6 +1468,10 @@ SurfaceComposerClient::Transaction& SurfaceComposerClient::Transaction::setMetad

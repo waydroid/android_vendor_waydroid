@@ -13,7 +13,7 @@ Change-Id: Ibff0f58a7867061a9353bf8bf5ab092ed562b65f
  2 files changed, 5 insertions(+), 3 deletions(-)
 
 diff --git a/libs/binder/Parcel.cpp b/libs/binder/Parcel.cpp
-index a9eaf07da3..b6284f28ce 100644
+index a9eaf07d..b6284f28 100644
 --- a/libs/binder/Parcel.cpp
 +++ b/libs/binder/Parcel.cpp
 @@ -319,9 +319,10 @@ status_t Parcel::flattenBinder(const sp<IBinder>& binder) {
@@ -30,7 +30,7 @@ index a9eaf07da3..b6284f28ce 100644
                  obj.flags |= FLAT_BINDER_FLAG_INHERIT_RT;
              }
 diff --git a/libs/binder/ProcessState.cpp b/libs/binder/ProcessState.cpp
-index f7d53472a5..b266bbace9 100644
+index f7d53472..b266bbac 100644
 --- a/libs/binder/ProcessState.cpp
 +++ b/libs/binder/ProcessState.cpp
 @@ -236,7 +236,8 @@ bool ProcessState::becomeContextManager()

@@ -11,7 +11,7 @@ Signed-off-by: SupeChicken666 <me@supechicken666.dev>
  1 file changed, 1 insertion(+)
 
 diff --git a/services/inputflinger/reader/EventHub.cpp b/services/inputflinger/reader/EventHub.cpp
-index fd5a803f74..1148186f42 100644
+index fd5a803f..1148186f 100644
 --- a/services/inputflinger/reader/EventHub.cpp
 +++ b/services/inputflinger/reader/EventHub.cpp
 @@ -2759,6 +2759,7 @@ if (!isWayland) {

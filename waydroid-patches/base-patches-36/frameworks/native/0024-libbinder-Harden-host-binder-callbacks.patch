@@ -14,7 +14,7 @@ Change-Id: I8f488a5c689a136ad7383d9cf0a57653e325513a
  6 files changed, 91 insertions(+), 17 deletions(-)
 
 diff --git a/libs/binder/BackendUnifiedServiceManager.cpp b/libs/binder/BackendUnifiedServiceManager.cpp
-index ff51e9a716..81df2bf54d 100644
+index ff51e9a7..81df2bf5 100644
 --- a/libs/binder/BackendUnifiedServiceManager.cpp
 +++ b/libs/binder/BackendUnifiedServiceManager.cpp
 @@ -360,19 +360,69 @@ bool BackendUnifiedServiceManager::returnIfCached(const std::string& serviceName
@@ -126,7 +126,7 @@ index ff51e9a716..81df2bf54d 100644
          return mTheRealServiceManager->unregisterForNotifications(name, callback);
      }
 diff --git a/libs/binder/BpBinder.cpp b/libs/binder/BpBinder.cpp
-index 7a7a9a02af..65ed968c0a 100644
+index 7a7a9a02..65ed968c 100644
 --- a/libs/binder/BpBinder.cpp
 +++ b/libs/binder/BpBinder.cpp
 @@ -635,10 +635,10 @@ void BpBinder::onFrozenStateChangeListenerRemoved() {
@@ -145,10 +145,10 @@ index 7a7a9a02af..65ed968c0a 100644
      LOG_ALWAYS_FATAL_IF(!kEnableKernelIpc, "Binder kernel driver disabled at build time");
      LOG_ALWAYS_FATAL_IF(ProcessState::self(isHostBinderHandle())
 diff --git a/libs/binder/IPCThreadState.cpp b/libs/binder/IPCThreadState.cpp
-index e7ddcb4ad1..bc40c3397d 100644
+index 17c79025..82311131 100644
 --- a/libs/binder/IPCThreadState.cpp
 +++ b/libs/binder/IPCThreadState.cpp
-@@ -1167,7 +1167,8 @@ IPCThreadState::IPCThreadState(bool isHost)
+@@ -1161,7 +1161,8 @@ IPCThreadState::IPCThreadState(bool isHost)
          mIsProcessingPostWriteDerefs(false),
          mStrictModePolicy(0),
          mLastTransactionBinderFlags(0),
@@ -158,7 +158,7 @@ index e7ddcb4ad1..bc40c3397d 100644
          mIsHost(isHost) {
      pthread_setspecific(mIsHost ? gHostTLS : gTLS, this);
      clearCaller();
-@@ -1593,6 +1594,9 @@ status_t IPCThreadState::executeCommand(int32_t cmd)
+@@ -1587,6 +1588,9 @@ status_t IPCThreadState::executeCommand(int32_t cmd)
              //    (mCallingSid ? mCallingSid : "<N/A>"), mCallingUid);
  
              Parcel reply;
@@ -169,7 +169,7 @@ index e7ddcb4ad1..bc40c3397d 100644
              IF_LOG_TRANSACTIONS() {
                  std::ostringstream logStream;
 diff --git a/libs/binder/IServiceManager.cpp b/libs/binder/IServiceManager.cpp
-index e5255cdb4f..a85389c6a7 100644
+index e5255cdb..a85389c6 100644
 --- a/libs/binder/IServiceManager.cpp
 +++ b/libs/binder/IServiceManager.cpp
 @@ -660,9 +660,9 @@ Vector<String16> CppBackendShim::listServices(int dumpsysPriority) {
@@ -186,7 +186,7 @@ index e5255cdb4f..a85389c6a7 100644
          const std::string hostName = String8(name16).c_str();
          if (isHostAidlService(hostName)) {
 diff --git a/libs/binder/Parcel.cpp b/libs/binder/Parcel.cpp
-index 82654000ee..e72e9925e7 100644
+index 82654000..e72e9925 100644
 --- a/libs/binder/Parcel.cpp
 +++ b/libs/binder/Parcel.cpp
 @@ -166,6 +166,8 @@ static void acquire_object(const sp<ProcessState>& proc, const flat_binder_objec
@@ -221,7 +221,7 @@ index 82654000ee..e72e9925e7 100644
              }
          }
 diff --git a/libs/binder/include/binder/IBinder.h b/libs/binder/include/binder/IBinder.h
-index b0dede94db..fd354f92ad 100644
+index b0dede94..fd354f92 100644
 --- a/libs/binder/include/binder/IBinder.h
 +++ b/libs/binder/include/binder/IBinder.h
 @@ -344,6 +344,10 @@ public:

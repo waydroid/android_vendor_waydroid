@@ -11,7 +11,7 @@ Change-Id: I0e1ff6b3dd2daf4d194420113b6ac68cf9a1d1a7
  2 files changed, 70 insertions(+), 3 deletions(-)
 
 diff --git a/services/inputflinger/reader/mapper/CursorInputMapper.cpp b/services/inputflinger/reader/mapper/CursorInputMapper.cpp
-index ec52d1076a..0057873be0 100644
+index ec52d107..0057873b 100644
 --- a/services/inputflinger/reader/mapper/CursorInputMapper.cpp
 +++ b/services/inputflinger/reader/mapper/CursorInputMapper.cpp
 @@ -95,6 +95,39 @@ void CursorMotionAccumulator::finishSync() {
@@ -115,7 +115,7 @@ index ec52d1076a..0057873be0 100644
              BitSet32 released(buttonsReleased);
              while (!released.isEmpty()) {
 diff --git a/services/inputflinger/reader/mapper/CursorInputMapper.h b/services/inputflinger/reader/mapper/CursorInputMapper.h
-index 7215403de2..6d5be2fb12 100644
+index 7215403d..6d5be2fb 100644
 --- a/services/inputflinger/reader/mapper/CursorInputMapper.h
 +++ b/services/inputflinger/reader/mapper/CursorInputMapper.h
 @@ -45,6 +45,26 @@ private:

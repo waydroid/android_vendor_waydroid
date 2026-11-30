@@ -9,7 +9,7 @@ Change-Id: Ida8e91453db58b1123468931c94d4a40d273b0b3
  1 file changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/cmds/servicemanager/Access.cpp b/cmds/servicemanager/Access.cpp
-index 6e2abf65e2..7370f3b0d4 100644
+index 6e2abf65..7370f3b0 100644
 --- a/cmds/servicemanager/Access.cpp
 +++ b/cmds/servicemanager/Access.cpp
 @@ -34,6 +34,9 @@ constexpr bool kIsVendor = false;

@@ -20,7 +20,7 @@ Change-Id: I06d399a1cbcac1a9c423e49b8ded24305b3c960e
  10 files changed, 123 insertions(+), 3 deletions(-)
 
 diff --git a/services/surfaceflinger/Android.bp b/services/surfaceflinger/Android.bp
-index d39f7ad0f6..0944f0ac6d 100644
+index d39f7ad0..0944f0ac 100644
 --- a/services/surfaceflinger/Android.bp
 +++ b/services/surfaceflinger/Android.bp
 @@ -93,6 +93,9 @@ cc_defaults {
@@ -44,7 +44,7 @@ index d39f7ad0f6..0944f0ac6d 100644
      // TODO (marissaw): this library is not used by surfaceflinger. This is here so
      // the library compiled in a way that is accessible to system partition when running
 diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputLayer.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputLayer.h
-index 25020315d5..3f14efe3bf 100644
+index 25020315..3f14efe3 100644
 --- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputLayer.h
 +++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputLayer.h
 @@ -84,7 +84,8 @@ protected:
@@ -58,7 +58,7 @@ index 25020315d5..3f14efe3bf 100644
                                                    bool skipLayer);
      void writeOutputDependentPerFrameStateToHWC(HWC2::Layer*);
 diff --git a/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp b/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
-index cc3a94c6a7..8c8f6e499c 100644
+index cc3a94c6..8c8f6e49 100644
 --- a/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
 +++ b/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
 @@ -490,7 +490,8 @@ void OutputLayer::writeStateToHWC(bool includeGeometry, bool skipLayer, uint32_t
@@ -99,7 +99,7 @@ index cc3a94c6a7..8c8f6e499c 100644
      const auto bufferTransform = (requestedCompositionType != Composition::SOLID_COLOR &&
                                    getState().overrideInfo.buffer == nullptr)
 diff --git a/services/surfaceflinger/DisplayHardware/AidlComposerHal.h b/services/surfaceflinger/DisplayHardware/AidlComposerHal.h
-index 818ca0c5e2..05b7c5f46d 100644
+index 818ca0c5..05b7c5f4 100644
 --- a/services/surfaceflinger/DisplayHardware/AidlComposerHal.h
 +++ b/services/surfaceflinger/DisplayHardware/AidlComposerHal.h
 @@ -169,6 +169,10 @@ public:
@@ -114,7 +114,7 @@ index 818ca0c5e2..05b7c5f46d 100644
      Error setLayerPerFrameMetadata(
              Display display, Layer layer,
 diff --git a/services/surfaceflinger/DisplayHardware/ComposerHal.h b/services/surfaceflinger/DisplayHardware/ComposerHal.h
-index 76cbcb6049..36fd3273cf 100644
+index 76cbcb60..36fd3273 100644
 --- a/services/surfaceflinger/DisplayHardware/ComposerHal.h
 +++ b/services/surfaceflinger/DisplayHardware/ComposerHal.h
 @@ -264,6 +264,10 @@ public:
@@ -129,7 +129,7 @@ index 76cbcb6049..36fd3273cf 100644
      virtual Error getDisplayCapabilities(Display display,
                                           std::vector<V3_0::DisplayCapability>* outCapabilities) = 0;
 diff --git a/services/surfaceflinger/DisplayHardware/HWC2.cpp b/services/surfaceflinger/DisplayHardware/HWC2.cpp
-index ecaf888765..86223a9463 100644
+index ecaf8887..86223a94 100644
 --- a/services/surfaceflinger/DisplayHardware/HWC2.cpp
 +++ b/services/surfaceflinger/DisplayHardware/HWC2.cpp
 @@ -1149,6 +1149,18 @@ Error Layer::setPictureProfileHandle(const PictureProfileHandle& handle) {
@@ -152,7 +152,7 @@ index ecaf888765..86223a9463 100644
  } // namespace HWC2
  } // namespace android
 diff --git a/services/surfaceflinger/DisplayHardware/HWC2.h b/services/surfaceflinger/DisplayHardware/HWC2.h
-index 5b2c6446c9..c4e95361d4 100644
+index 5b2c6446..c4e95361 100644
 --- a/services/surfaceflinger/DisplayHardware/HWC2.h
 +++ b/services/surfaceflinger/DisplayHardware/HWC2.h
 @@ -396,6 +396,10 @@ public:
@@ -178,7 +178,7 @@ index 5b2c6446c9..c4e95361d4 100644
      hal::Error setLayerGenericMetadata(const std::string& name, bool mandatory,
                                         const std::vector<uint8_t>& value) override;
 diff --git a/services/surfaceflinger/DisplayHardware/HidlComposerHal.cpp b/services/surfaceflinger/DisplayHardware/HidlComposerHal.cpp
-index 0bf5ef371f..1fc09e8cde 100644
+index 0bf5ef37..1fc09e8c 100644
 --- a/services/surfaceflinger/DisplayHardware/HidlComposerHal.cpp
 +++ b/services/surfaceflinger/DisplayHardware/HidlComposerHal.cpp
 @@ -221,6 +221,10 @@ HidlComposer::HidlComposer(const std::string& serviceName)
@@ -288,7 +288,7 @@ index 0bf5ef371f..1fc09e8cde 100644
      resetData();
  }
 diff --git a/services/surfaceflinger/DisplayHardware/HidlComposerHal.h b/services/surfaceflinger/DisplayHardware/HidlComposerHal.h
-index 2c885dc22e..2cca6d89ad 100644
+index 2c885dc2..2cca6d89 100644
 --- a/services/surfaceflinger/DisplayHardware/HidlComposerHal.h
 +++ b/services/surfaceflinger/DisplayHardware/HidlComposerHal.h
 @@ -28,6 +28,7 @@
@@ -333,7 +333,7 @@ index 2c885dc22e..2cca6d89ad 100644
      static constexpr size_t kWriterInitialSize = 64 * 1024 / sizeof(uint32_t) - 16;
      // Max number of buffers that may be cached for a given layer
 diff --git a/services/surfaceflinger/tests/unittests/Android.bp b/services/surfaceflinger/tests/unittests/Android.bp
-index d681ac822c..b4f4199824 100644
+index d681ac82..b4f41998 100644
 --- a/services/surfaceflinger/tests/unittests/Android.bp
 +++ b/services/surfaceflinger/tests/unittests/Android.bp
 @@ -163,6 +163,9 @@ cc_defaults {

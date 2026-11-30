@@ -9,7 +9,7 @@ We need this workaround until Mesa supports HAL_PIXEL_FORMAT_RGBA_8888.
  1 file changed, 3 insertions(+)
 
 diff --git a/opengl/libs/EGL/egl_platform_entries.cpp b/opengl/libs/EGL/egl_platform_entries.cpp
-index f453fb8d33..4bbf4aa53e 100644
+index f453fb8d..4bbf4aa5 100644
 --- a/opengl/libs/EGL/egl_platform_entries.cpp
 +++ b/opengl/libs/EGL/egl_platform_entries.cpp
 @@ -646,7 +646,10 @@ void getNativePixelFormat(EGLDisplay dpy, egl_connection_t* cnx, EGLConfig confi
