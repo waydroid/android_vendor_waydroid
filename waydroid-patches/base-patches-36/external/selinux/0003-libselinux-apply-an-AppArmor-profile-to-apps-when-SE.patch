@@ -10,14 +10,14 @@ profile the app stays unconfined, so hosts that load none are unaffected.
 
 Change-Id: I03b9733aadc0ccccfdcb5d96bdf73b413cd56397
 ---
- libselinux/src/android/android_device.c | 99 ++++++++++++++++++++++++-
- 1 file changed, 98 insertions(+), 1 deletion(-)
+ libselinux/src/android/android_device.c | 104 +++++++++++++++++++++++-
+ 1 file changed, 103 insertions(+), 1 deletion(-)
 
 diff --git a/libselinux/src/android/android_device.c b/libselinux/src/android/android_device.c
-index 8c61c5e..a53eaad 100644
+index 8c61c5e..ec67f82 100644
 --- a/libselinux/src/android/android_device.c
 +++ b/libselinux/src/android/android_device.c
-@@ -85,6 +85,103 @@ int selinux_android_setcon(const char *con)
+@@ -85,6 +85,108 @@ int selinux_android_setcon(const char *con)
  	return __system_properties_init();
  }
  
@@ -56,8 +56,7 @@ index 8c61c5e..a53eaad 100644
 +static int apparmor_setcontext(uid_t uid, bool isSystemServer,
 +			       const char *seinfo, const char *pkgname)
 +{
-+	static bool logged_missing;
-+	char cmd[300], label[256];
++	char cmd[300], probe[300], label[256];
 +	const char *domain;
 +	context_t ctx = NULL;
 +	ssize_t len;
@@ -95,17 +94,23 @@ index 8c61c5e..a53eaad 100644
 +	fd = apparmor_open_current(O_WRONLY);
 +	if (fd < 0)
 +		goto out;
++
++	/*
++	 * Test first: under a complain-mode profile, a real switch to a missing
++	 * profile creates a learning profile instead of failing with ENOENT.
++	 */
++	snprintf(probe, sizeof(probe), "permprofile waydroid.%s", domain);
++	if (write(fd, probe, strlen(probe)) < 0 && errno == ENOENT) {
++		selinux_log(SELINUX_INFO, "%s: no AppArmor profile waydroid.%s, "
++			    "app stays unconfined\n", __FUNCTION__, domain);
++		rc = 0;
++		close(fd);
++		goto out;
++	}
++
 +	if (write(fd, cmd, strlen(cmd)) < 0) {
-+		if (errno == ENOENT) {
-+			if (!logged_missing)
-+				selinux_log(SELINUX_WARNING, "%s: no AppArmor profile waydroid.%s, "
-+					    "app stays unconfined\n", __FUNCTION__, domain);
-+			logged_missing = true;
-+			rc = 0;
-+		} else {
-+			selinux_log(SELINUX_ERROR, "%s: \"%s\" failed: %s\n", __FUNCTION__,
-+				    cmd, strerror(errno));
-+		}
++		selinux_log(SELINUX_ERROR, "%s: \"%s\" failed: %s\n", __FUNCTION__,
++			    cmd, strerror(errno));
 +		close(fd);
 +		goto out;
 +	}
@@ -121,7 +126,7 @@ index 8c61c5e..a53eaad 100644
  int selinux_android_setcontext(uid_t uid,
  			       bool isSystemServer,
  			       const char *seinfo,
-@@ -96,7 +193,7 @@ int selinux_android_setcontext(uid_t uid,
+@@ -96,7 +198,7 @@ int selinux_android_setcontext(uid_t uid,
  	int rc = -1;
  
  	if (is_selinux_enabled() <= 0)
