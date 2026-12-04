@@ -1,0 +1,25 @@
+From: thierrymorel266-ops <258181787+thierrymorel266-ops@users.noreply.github.com>
+Subject: [PATCH] camera: let gralloc choose the layout for PRIVATE external output
+
+Android 13 external cameras already write flexible YUV for video encoders.
+Use the same path for other PRIVATE consumers. This lets minigbm provide
+NV12 on Venus instead of forcing a three-plane YV12 preview. Explicitly
+requested output formats keep their existing handling.
+
+---
+diff --git a/camera/device/3.4/default/ExternalCameraDeviceSession.cpp b/camera/device/3.4/default/ExternalCameraDeviceSession.cpp
+--- a/camera/device/3.4/default/ExternalCameraDeviceSession.cpp
++++ b/camera/device/3.4/default/ExternalCameraDeviceSession.cpp
+@@ -2455,10 +2455,8 @@
+                 out->streams[i].v3_2.overrideFormat = config.streams[i].format;
+                 break;
+             case PixelFormat::IMPLEMENTATION_DEFINED:
+-                // Override based on VIDEO or not
+-                out->streams[i].v3_2.overrideFormat =
+-                        (config.streams[i].usage & BufferUsage::VIDEO_ENCODER) ?
+-                        PixelFormat::YCBCR_420_888 : PixelFormat::YV12;
++                // Let gralloc choose a layout usable by the consumer (e.g. NV12).
++                out->streams[i].v3_2.overrideFormat = PixelFormat::YCBCR_420_888;
+                 // Save overridden formt in mStreamMap
+                 mStreamMap[config.streams[i].id].format = out->streams[i].v3_2.overrideFormat;
+                 break;
