@@ -3,27 +3,42 @@ From: SupeChicken666 <me@supechicken666.dev>
 Date: Sun, 1 Mar 2026 17:05:13 +0800
 Subject: [PATCH] ashmem: Fallback to old method for checking memfd when EPERM
 
+Rebased on "ashmem: Only handle size-sealed memfds" (b/498720726), which
+added a seals check to is_memfd_fd() after the readlink. When readlink
+fails with EPERM, only the "/memfd:" name test is skipped (with memfd
+support); the seals check still decides, so an fd that is not a sealed
+memfd is still refused. Returning has_memfd_support() at once would
+also skip that check.
+
 Signed-off-by: SupeChicken666 <me@supechicken666.dev>
 ---
- libcutils/ashmem-dev.cpp | 8 ++++++--
- 1 file changed, 6 insertions(+), 2 deletions(-)
+ libcutils/ashmem-dev.cpp | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
 
 diff --git a/libcutils/ashmem-dev.cpp b/libcutils/ashmem-dev.cpp
-index 554cc7415..0e90c21ab 100644
+index 03d3fc4..f2cbc8b 100644
 --- a/libcutils/ashmem-dev.cpp
 +++ b/libcutils/ashmem-dev.cpp
-@@ -202,8 +202,12 @@ static bool is_memfd_fd(int fd) {
+@@ -202,11 +202,17 @@ static bool is_memfd_fd(int fd) {
      std::string fd_path = android::base::StringPrintf("/proc/self/fd/%d", fd);
      std::string result;
      if (!android::base::Readlink(fd_path, &result)) {
 -        ALOGE("readlink(%s) failed: %m", fd_path.c_str());
 -        return false;
-+        if (errno == EPERM) {
-+            return has_memfd_support();
-+        } else {
+-    }
+-
+-    if (!result.starts_with("/memfd:")) {
++        if (errno != EPERM) {
 +            ALOGE("readlink(%s) failed: %m", fd_path.c_str());
 +            return false;
 +        }
++        // In Waydroid's container /proc/self/fd links may not be readable (EPERM), so the name
++        // cannot be checked. With memfd support, let the seals check below decide: only a memfd
++        // has seals, so an fd that is not one still fails there.
++        if (!has_memfd_support()) {
++            return false;
++        }
++    } else if (!result.starts_with("/memfd:")) {
+         return false;
      }
-     return result.starts_with("/memfd:");
- }
+ 
