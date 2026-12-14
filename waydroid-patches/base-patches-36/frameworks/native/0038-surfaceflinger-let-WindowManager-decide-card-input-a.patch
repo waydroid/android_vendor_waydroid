@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Mon, 14 Dec 2026 11:06:07 +0200
+Subject: [PATCH] surfaceflinger: let WindowManager decide card input and
+ settling
+
+WindowManager now hands out the input token of each card and marks a
+card as settling while a transition moves it. Drop the token lookup and
+the geometry guess here, and hold back frames of a settling card.
+
+Change-Id: If61dd738516c70a72a1eae6a88d793cd993a77c1
+---
+ services/surfaceflinger/SurfaceFlinger.cpp    | 12 ----
+ .../surfaceflinger/WaydroidTaskStreams.cpp    | 70 +++----------------
+ services/surfaceflinger/WaydroidTaskStreams.h | 15 ++--
+ 3 files changed, 15 insertions(+), 82 deletions(-)
+
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 5df45994..ca63a460 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -7139,18 +7139,6 @@ status_t SurfaceFlinger::CheckTransactCodeCredentials(uint32_t code) {
+ 
+ status_t SurfaceFlinger::onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+                                     uint32_t flags) {
+-    // Waydroid: application token of a task card, for host input routing.
+-    constexpr uint32_t kWaydroidGetTaskInputToken = 0x57440002;
+-    if (code == kWaydroidGetTaskInputToken) {
+-        CHECK_INTERFACE(ISurfaceComposer, data, reply);
+-        const uid_t uid = IPCThreadState::self()->getCallingUid();
+-        if (uid != AID_ROOT && uid != AID_SYSTEM) return PERMISSION_DENIED;
+-        int32_t card;
+-        if (reply == nullptr || data.readInt32(&card) != OK) return BAD_VALUE;
+-        return reply->writeStrongBinder(mWaydroidTaskStreams ? mWaydroidTaskStreams->inputToken(card)
+-                                                             : nullptr);
+-    }
+-
+     if (const status_t error = CheckTransactCodeCredentials(code); error != OK) {
+         return error;
+     }
+diff --git a/services/surfaceflinger/WaydroidTaskStreams.cpp b/services/surfaceflinger/WaydroidTaskStreams.cpp
+index 4b00f551..ab835d46 100644
+--- a/services/surfaceflinger/WaydroidTaskStreams.cpp
++++ b/services/surfaceflinger/WaydroidTaskStreams.cpp
+@@ -67,11 +67,9 @@ constexpr int kStarvedResetFrames = 120;
+ constexpr int kRefusedThreshold = 3;
+ constexpr uint64_t kRefusedBackoffFrames = 300;
+ // A backgrounded task's card keeps the LAST posted frame, so never post
+-// mid-animation frames: wait until the task's layer geometry is unchanged
+-// between frames. The cap is a last resort for an app animating a window
+-// transform forever — it must be far longer than any transition, because a
+-// cap-forced post during a task switch is how zoomed mid-transition frames
+-// ended up frozen into cards (the idle flush handles liveness otherwise).
++// mid-transition frames. The cap is a last resort for a transition that never
++// ends; a cap-forced post during a task switch freezes a zoomed frame into
++// the card, so it must be far longer than any transition.
+ constexpr int kMaxUnstableFrames = 1200;
+ // Idle flush passes before giving up on a task whose frames stay withheld.
+ constexpr int kMaxFlushRetries = 40;
+@@ -243,22 +241,16 @@ bool WaydroidTaskStreams::enabledByProp() {
+     return base::GetBoolProperty(std::string("persist.waydroid.task_streams"), false);
+ }
+ 
+-sp<IBinder> WaydroidTaskStreams::inputToken(int32_t card) {
+-    std::lock_guard lock(mInputTokensMutex);
+-    auto it = mInputTokens.find(card);
+-    return it == mInputTokens.end() ? nullptr : it->second;
+-}
+-
+ void WaydroidTaskStreams::onCompositionPresented(const frontend::LayerHierarchy& hierarchy) {
+     // WM tags the root layer of each host window with its card id: a host
+     // window's own task area, or a task still in the default one. The card is
+     // that layer's subtree, including what WM layered relative to it.
+     constexpr uint32_t kCard = 0x57590001;
++    // WM sets it while a transition moves the card root.
++    constexpr uint32_t kSettling = 0x57590004;
+     std::vector<TaskCapture> tasks;
+     std::unordered_set<int32_t> seenTasks;
+     std::unordered_map<int32_t, size_t> cards;
+-    // (task index, task layer)
+-    std::vector<std::pair<size_t, const frontend::LayerHierarchy*>> roots;
+     hierarchy.traverse([&](const auto& node, const auto& path) {
+         if (path.variant == frontend::LayerHierarchy::Variant::Detached) return false;
+         const auto& metadata = node.getLayer()->metadata;
+@@ -267,6 +259,7 @@ void WaydroidTaskStreams::onCompositionPresented(const frontend::LayerHierarchy&
+         auto [it, inserted] = cards.emplace(cardId, tasks.size());
+         if (inserted) tasks.push_back({cardId, {}, {}});
+         const size_t index = it->second;
++        if (metadata.getInt32(kSettling, 0)) tasks[index].settling = true;
+         node.traverse([&](const auto& child, const auto& childPath) {
+             if (childPath.variant == frontend::LayerHierarchy::Variant::Detached) return false;
+             tasks[index].layerIds.insert(child.getLayer()->id);
+@@ -280,44 +273,12 @@ void WaydroidTaskStreams::onCompositionPresented(const frontend::LayerHierarchy&
+             const int32_t taskId = childMetadata.getInt32(gui::METADATA_TASK_ID, 0);
+             if (seenTasks.insert(taskId).second) {
+                 tasks[index].members.push_back(static_cast<uint32_t>(taskId));
+-                roots.emplace_back(index, &child);
+             }
+             return false;
+         });
+         return false;
+     });
+ 
+-    // Where the tasks themselves are on screen: global transform, bounds and
+-    // alpha of each task layer, which window transitions animate.
+-    std::unordered_map<int32_t, sp<IBinder>> inputTokens;
+-    for (const auto& [index, root] : roots) {
+-        // Host input for the card goes to its topmost activity with an input window.
+-        root->traverseInZOrder([&](const frontend::LayerHierarchy& node, const auto&)
+-                                       REQUIRES(kMainThreadContext) {
+-            const auto* s = mFlinger.mLayerSnapshotBuilder.getSnapshot(node.getLayer()->id);
+-            if (!s) return true;
+-            const auto& info = s->inputInfo;
+-            if (s->isVisible && info.applicationInfo.token != nullptr &&
+-                !info.inputConfig.test(gui::WindowInfo::InputConfig::NO_INPUT_CHANNEL) &&
+-                !info.inputConfig.test(gui::WindowInfo::InputConfig::NOT_VISIBLE)) {
+-                inputTokens[tasks[index].taskId] = info.applicationInfo.token;
+-            }
+-            return true;
+-        });
+-        const auto* snapshot = mFlinger.mLayerSnapshotBuilder.getSnapshot(root->getLayer()->id);
+-        if (!snapshot) continue;
+-        uint64_t& sig = tasks[index].rootSig;
+-        const ui::Transform& t = snapshot->geomLayerTransform;
+-        const FloatRect& b = snapshot->geomLayerBounds;
+-        for (const float f : {t.dsdx(), t.dtdx(), t.dtdy(), t.dsdy(), t.tx(), t.ty(), b.left,
+-                              b.top, b.right, b.bottom, snapshot->alpha}) {
+-            uint32_t bits;
+-            memcpy(&bits, &f, sizeof(bits));
+-            sig ^= bits;
+-            sig *= 1099511628211ull;
+-        }
+-    }
+-
+     // Content signature for the work gate. Per-layer hashes are summed, so
+     // the set's iteration order does not matter; globalZ catches reorders.
+     for (auto& task : tasks) {
+@@ -358,11 +319,6 @@ void WaydroidTaskStreams::onCompositionPresented(const frontend::LayerHierarchy&
+         }
+     }
+ 
+-    {
+-        std::lock_guard lock(mInputTokensMutex);
+-        mInputTokens = std::move(inputTokens);
+-    }
+-
+     {
+         std::lock_guard lock(mMutex);
+         mPending = std::move(tasks);
+@@ -578,15 +534,11 @@ bool WaydroidTaskStreams::renderTask(const TaskCapture& task, TaskStream& stream
+         return stream.renderedFrames > 0;
+     }
+ 
+-    // While the task itself animates (launch, task switch, spread), freezing
+-    // one of its frames into the card is what produced gray and half-drawn
+-    // cards, so post only once its geometry holds. Transitions inside the
+-    // task post as usual. A park frame must post now: the card is going away.
+-    const uint64_t sig = task.rootSig;
+-    const bool stable = stream.haveGeometrySig && sig == stream.geometrySig;
+-    stream.geometrySig = sig;
+-    stream.haveGeometrySig = true;
+-    if (!park && !stable && stream.consecutiveUnstable < kMaxUnstableFrames) {
++    // While a transition moves the card (launch, task switch), freezing one
++    // of its frames into the card is what produced gray and half-drawn cards,
++    // so post only once WM says it settled. A park frame must post now: the
++    // card is going away.
++    if (!park && task.settling && stream.consecutiveUnstable < kMaxUnstableFrames) {
+         stream.unstableFrames++;
+         stream.consecutiveUnstable++;
+         return true;
+diff --git a/services/surfaceflinger/WaydroidTaskStreams.h b/services/surfaceflinger/WaydroidTaskStreams.h
+index 2ca8fe68..d515e15a 100644
+--- a/services/surfaceflinger/WaydroidTaskStreams.h
++++ b/services/surfaceflinger/WaydroidTaskStreams.h
+@@ -62,15 +62,13 @@ public:
+     void onCompositionPresented(const surfaceflinger::frontend::LayerHierarchy& hierarchy)
+             REQUIRES(kMainThreadContext);
+ 
+-    // Application token that host input for a card should be delivered to.
+-    sp<IBinder> inputToken(int32_t card);
+-
+ private:
+     struct TaskCapture {
+         int32_t taskId;
+         std::unordered_set<uint32_t> layerIds;
+         std::vector<uint32_t> members;
+-        uint64_t rootSig = 14695981039346656037ull;
++        // WM: a transition is moving the card root.
++        bool settling = false;
+         // Everything a capture of the task would show; dirty forces a capture.
+         uint64_t contentSig = 0;
+         bool dirty = false;
+@@ -100,8 +98,6 @@ private:
+         int consecutiveStarved = 0;
+         int consecutiveRefused = 0;
+         uint64_t skipUntilFrame = 0;
+-        uint64_t geometrySig = 0;
+-        bool haveGeometrySig = false;
+         int consecutiveUnstable = 0;
+         nsecs_t renderTotalNs = 0;
+         int renderedFrames = 0;
+@@ -154,8 +150,8 @@ private:
+     enum class Gate { Unavailable, Active, Inactive };
+ 
+     void threadMain();
+-    // Both return true when a task's frame was withheld by the geometry
+-    // stability gate and a follow-up flush pass is needed.
++    // Both return true when a task's frame was withheld while its card
++    // settles and a follow-up flush pass is needed.
+     bool renderTasks(const std::vector<TaskCapture>& tasks);
+     bool renderTask(const TaskCapture& task, TaskStream& stream, bool dump, bool park = false);
+     bool collectSnapshots(SurfaceFlinger::ScreenshotArgs& args, PendingReads& pending);
+@@ -181,9 +177,6 @@ private:
+     std::unordered_set<int32_t> mWanted;
+     Gate mGate = Gate::Unavailable;
+ 
+-    std::mutex mInputTokensMutex;
+-    std::unordered_map<int32_t, sp<IBinder>> mInputTokens GUARDED_BY(mInputTokensMutex);
+-
+     std::mutex mMutex;
+     std::condition_variable mCondition;
+     std::vector<TaskCapture> mPending GUARDED_BY(mMutex);

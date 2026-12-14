@@ -1,0 +1,359 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Wed, 9 Dec 2026 21:54:52 +0200
+Subject: [PATCH] wm: place windows outside tasks on their host window
+
+Mark one card root per host window and layer each window outside a task
+onto the root it belongs to. A biometric prompt goes to the app that
+asked for it, overlays and toasts to their owner, system dialogs to the
+focused app. The IME is always layered above its target.
+
+This takes the window choice out of SurfaceFlinger.
+
+Change-Id: Ic3e877ce9f08f5eb4961191a8b9f4a2b18e40283
+---
+ .../statusbar/StatusBarManagerService.java    |  11 ++
+ .../com/android/server/wm/DisplayContent.java | 147 +++++++++++++++---
+ .../server/wm/WindowManagerInternal.java      |   6 +
+ .../server/wm/WindowManagerService.java       |   8 +
+ .../server/wm/DisplayContentTests.java        |  29 +++-
+ 5 files changed, 180 insertions(+), 21 deletions(-)
+
+diff --git a/services/core/java/com/android/server/statusbar/StatusBarManagerService.java b/services/core/java/com/android/server/statusbar/StatusBarManagerService.java
+index b4485236a..72821eced 100644
+--- a/services/core/java/com/android/server/statusbar/StatusBarManagerService.java
++++ b/services/core/java/com/android/server/statusbar/StatusBarManagerService.java
+@@ -130,6 +130,7 @@ import com.android.server.policy.GlobalActionsProvider;
+ import com.android.server.power.ShutdownCheckPoints;
+ import com.android.server.power.ShutdownThread;
+ import com.android.server.wm.ActivityTaskManagerInternal;
++import com.android.server.wm.WindowManagerInternal;
+ import com.android.systemui.shared.Flags;
+ 
+ import java.io.FileDescriptor;
+@@ -1240,6 +1241,16 @@ public class StatusBarManagerService extends IStatusBarService.Stub implements D
+         enforceBiometricDialog();
+         enforceValidCallingUser();
+ 
++        // A confirm-credential activity prompts on behalf of the app that started it.
++        final ComponentName realCaller =
++                promptInfo.getRealCallerForConfirmDeviceCredentialActivity();
++        final String requester = realCaller != null ? realCaller.getPackageName() : opPackageName;
++        final int requesterUid = requester != null
++                ? mPackageManagerInternal.getPackageUid(requester, 0, userId)
++                : android.os.Process.INVALID_UID;
++        LocalServices.getService(WindowManagerInternal.class)
++                .setWaydroidAuthRequester(requesterUid);
++
+         if (mBar != null) {
+             try {
+                 mBar.showAuthenticationDialog(promptInfo, receiver, sensorIds, credentialAllowed,
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index 11bebb000..da2cfb696 100644
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -99,13 +99,16 @@ import static android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+ import static android.view.WindowManager.LayoutParams.INVALID_WINDOW_TYPE;
+ import static android.view.WindowManager.LayoutParams.LAST_APPLICATION_WINDOW;
+ import static android.view.WindowManager.LayoutParams.PRIVATE_FLAG_UNRESTRICTED_GESTURE_EXCLUSION;
++import static android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+ import static android.view.WindowManager.LayoutParams.TYPE_APPLICATION_STARTING;
+ import static android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+ import static android.view.WindowManager.LayoutParams.TYPE_BOOT_PROGRESS;
+ import static android.view.WindowManager.LayoutParams.TYPE_INPUT_METHOD;
+ import static android.view.WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG;
++import static android.view.WindowManager.LayoutParams.TYPE_KEYGUARD_DIALOG;
+ import static android.view.WindowManager.LayoutParams.TYPE_NAVIGATION_BAR;
+ import static android.view.WindowManager.LayoutParams.TYPE_NOTIFICATION_SHADE;
++import static android.view.WindowManager.LayoutParams.TYPE_SYSTEM_ALERT;
+ import static android.view.WindowManager.LayoutParams.TYPE_SYSTEM_DIALOG;
+ import static android.view.WindowManager.LayoutParams.TYPE_SYSTEM_ERROR;
+ import static android.view.WindowManager.LayoutParams.TYPE_TOAST;
+@@ -5660,13 +5663,17 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+         //
+         // Keep IME window in surface parent as long as app's starting window
+         // exists so it gets layered above the starting window.
+-        if (imeLayeringTarget != null && !(imeLayeringTarget.mActivityRecord != null
++        // Waydroid task streams: always above the target, which puts the IME in the target's
++        // card. Anywhere else it would be in no card.
++        final boolean waydroid = imeLayeringTarget != null
++                && imeLayeringTarget.getSurfaceControl() != null && waydroidTaskStreams();
++        if (waydroid || imeLayeringTarget != null && !(imeLayeringTarget.mActivityRecord != null
+                 && imeLayeringTarget.mActivityRecord.hasStartingWindow())) {
+             final WindowToken imeControlTargetToken =
+                     mImeControlTarget != null && mImeControlTarget.getWindow() != null
+                             ? mImeControlTarget.getWindow().mToken : null;
+-            final boolean canImeTargetSetRelativeLayer =
+-                    imeLayeringTarget.getSurfaceControl() != null
++            final boolean canImeTargetSetRelativeLayer = waydroid
++                    || imeLayeringTarget.getSurfaceControl() != null
+                             && imeLayeringTarget.mToken == imeControlTargetToken
+                             && !imeLayeringTarget.inMultiWindowMode();
+             if (canImeTargetSetRelativeLayer) {
+@@ -5703,16 +5710,26 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+         child.assignRelativeLayer(t, mImeWindowsContainer.getSurfaceControl(), 1);
+     }
+ 
+-    // Private SF capture metadata; keep keys in sync with WaydroidTaskStreams.cpp.
++    // Private SF capture metadata; keep in sync with WaydroidTaskStreams.cpp. A layer carrying
++    // it is the root of a host window: SF streams that layer's subtree, nothing else.
+     private static final int WAYDROID_CARD = 0x57590001;
+-    private static final int WAYDROID_FOCUSED = 0x57590002;
+-    private static final int WAYDROID_UID = 0x57590003;
++    // Above the tasks of a card root, in the order the windows had on the display.
++    private static final int WAYDROID_PLACED_LAYER = 100000;
++    /** Window tokens layered onto a card root by placeWaydroidWindows. */
++    private final android.util.ArraySet<WindowToken> mWaydroidPlaced = new android.util.ArraySet<>();
++
++    static boolean waydroidTaskStreams() {
++        return android.os.SystemProperties.getBoolean("persist.waydroid.task_streams", false);
++    }
+ 
+     @VisibleForTesting
+     void updateWaydroidTaskCards() {
+         if (mDisplayId != DEFAULT_DISPLAY) {
+             return;
+         }
++        final SurfaceControl.Transaction t = getPendingTransaction();
++        // Card id -> the container whose surface is the card root.
++        final java.util.HashMap<Integer, WindowContainer> roots = new java.util.HashMap<>();
+         // An area made for one host window is one card, named by its oldest task. Not by
+         // its bottom one: z-order changes when a task moves to front, and a renamed card
+         // makes the HAL close the host window and open another.
+@@ -5727,20 +5744,29 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+                 }
+             }
+         });
++        for (int i = 0; i < areaCards.size(); i++) {
++            final TaskDisplayArea tda = areaCards.keyAt(i);
++            tagWaydroidCardRoot(t, tda, areaCards.valueAt(i));
++            roots.put(areaCards.valueAt(i), tda);
++        }
++        // Tasks still in the default area are cards of their own. A translucent task joins
++        // the card below it (a popup activity in a task of its own).
+         final Task[] below = {null};
+         final TaskDisplayArea[] area = {null};
+-        final Task focused = mFocusedApp != null ? mFocusedApp.getRootTask() : null;
++        final java.util.LinkedHashMap<Task, Integer> taskCards = new java.util.LinkedHashMap<>();
+         forAllRootTasks((java.util.function.Consumer<Task>) task -> {
+-            final ActivityRecord top = task.getTopNonFinishingActivity();
+             final TaskDisplayArea tda = task.getDisplayArea();
+             if (tda != area[0]) {
+                 area[0] = tda;
+                 below[0] = null;
+             }
+-            int card = task.mTaskId;
+             if (tda != null && tda.mCreatedByOrganizer) {
+-                card = areaCards.get(tda);
+-            } else if (task.isVisible() && top != null && !task.isActivityTypeHomeOrRecents()) {
++                taskCards.put(task, areaCards.get(tda));
++                return;
++            }
++            final ActivityRecord top = task.getTopNonFinishingActivity();
++            int card = task.mTaskId;
++            if (task.isVisible() && top != null && !task.isActivityTypeHomeOrRecents()) {
+                 if (!top.occludesParent() && below[0] != null
+                         && below[0].mUserId == task.mUserId) {
+                     card = below[0].mTaskId;
+@@ -5750,22 +5776,105 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+             } else {
+                 below[0] = null;
+             }
+-            final SurfaceControl.Transaction t = getPendingTransaction();
+-            final SurfaceControl[] surfaces = {task.mSurfaceControl, task.mSurfaceAnimator.mLeash};
+-            for (SurfaceControl surface : surfaces) {
+-                if (surface == null) continue;
+-                t.setMetadata(surface, WAYDROID_CARD, card);
+-                t.setMetadata(surface, WAYDROID_FOCUSED, task == focused ? 1 : 0);
+-                t.setMetadata(surface, WAYDROID_UID, top != null ? top.getUid() : -1);
++            taskCards.put(task, card);
++            tagWaydroidCardRoot(t, task, card);
++            roots.put(card, task); // bottom to top: the topmost task of the card
++        }, false /* traverseTopToBottom */);
++        final Task focused = mFocusedApp != null ? mFocusedApp.getRootTask() : null;
++        placeWaydroidWindows(t, taskCards, roots, focused);
++    }
++
++    private static void tagWaydroidCardRoot(SurfaceControl.Transaction t, WindowContainer wc,
++            int card) {
++        final SurfaceControl[] surfaces = {wc.mSurfaceControl, wc.mSurfaceAnimator.mLeash};
++        for (SurfaceControl surface : surfaces) {
++            if (surface != null) t.setMetadata(surface, WAYDROID_CARD, card);
++        }
++    }
++
++    /**
++     * Layers each top-level window outside a task above the card root it belongs to, so it is
++     * streamed with that card. A window that belongs to no card stays where WM put it, which
++     * is in no card. The IME needs nothing here: it is layered above its target window (see
++     * assignRelativeLayerForIme), so it is in its target's card.
++     */
++    private void placeWaydroidWindows(SurfaceControl.Transaction t,
++            java.util.LinkedHashMap<Task, Integer> taskCards,
++            java.util.HashMap<Integer, WindowContainer> roots, Task focused) {
++        final int focusedCard = focused != null ? taskCards.getOrDefault(focused, -1) : -1;
++        final android.util.ArrayMap<WindowToken, WindowContainer> placement =
++                new android.util.ArrayMap<>();
++        final java.util.ArrayList<WindowToken> order = new java.util.ArrayList<>();
++        forAllWindows((java.util.function.Consumer<WindowState>) w -> {
++            if (w.getTask() != null || w.isChildWindow() || placement.containsKey(w.mToken)) {
++                return;
++            }
++            final int card;
++            switch (w.mAttrs.type) {
++                case TYPE_KEYGUARD_DIALOG: // biometric/credential prompt
++                    card = waydroidCardForUid(taskCards, focused,
++                            mWmService.mWaydroidAuthRequesterUid, focusedCard);
++                    break;
++                case TYPE_APPLICATION_OVERLAY:
++                    card = waydroidCardForUid(taskCards, focused, w.getOwningUid(), -1);
++                    break;
++                case TYPE_TOAST:
++                    card = waydroidCardForUid(taskCards, focused, w.getOwningUid(), focusedCard);
++                    break;
++                case TYPE_SYSTEM_DIALOG:
++                case TYPE_SYSTEM_ALERT:
++                case TYPE_SYSTEM_ERROR:
++                    card = focusedCard;
++                    break;
++                default:
++                    card = -1;
++            }
++            final WindowContainer root = roots.get(card);
++            if (root != null && root.mSurfaceControl != null) {
++                placement.put(w.mToken, root);
++                order.add(w.mToken);
+             }
+         }, false /* traverseTopToBottom */);
++
++        // Tokens no longer placed go back under their own parent.
++        for (int i = mWaydroidPlaced.size() - 1; i >= 0; i--) {
++            final WindowToken token = mWaydroidPlaced.valueAt(i);
++            if (placement.containsKey(token)) continue;
++            mWaydroidPlaced.removeAt(i);
++            final WindowContainer parent = token.getParent();
++            if (parent != null) parent.assignChildLayers(t);
++        }
++        for (int i = 0; i < order.size(); i++) {
++            final WindowToken token = order.get(i);
++            token.assignRelativeLayer(t, placement.get(token).mSurfaceControl,
++                    WAYDROID_PLACED_LAYER + i);
++            mWaydroidPlaced.add(token);
++        }
++    }
++
++    /** The card of the task holding an activity of {@code uid}, the focused one first. */
++    private static int waydroidCardForUid(java.util.LinkedHashMap<Task, Integer> taskCards,
++            Task focused, int uid, int fallback) {
++        if (uid < 0) return fallback;
++        final java.util.function.Predicate<ActivityRecord> owned =
++                a -> a.getUid() == uid && !a.finishing;
++        if (focused != null && taskCards.containsKey(focused)
++                && focused.getActivity(owned) != null) {
++            return taskCards.get(focused);
++        }
++        // Bottom to top: the topmost match wins.
++        int card = fallback;
++        for (java.util.Map.Entry<Task, Integer> e : taskCards.entrySet()) {
++            if (e.getKey().getActivity(owned) != null) card = e.getValue();
++        }
++        return card;
+     }
+ 
+     @Override
+     void prepareSurfaces() {
+         Trace.traceBegin(TRACE_TAG_WINDOW_MANAGER, "prepareSurfaces");
+         try {
+-            if (android.os.SystemProperties.getBoolean("persist.waydroid.task_streams", false)) {
++            if (waydroidTaskStreams()) {
+                 updateWaydroidTaskCards();
+             }
+             super.prepareSurfaces();
+diff --git a/services/core/java/com/android/server/wm/WindowManagerInternal.java b/services/core/java/com/android/server/wm/WindowManagerInternal.java
+index 8931af7c0..21298b2ea 100644
+--- a/services/core/java/com/android/server/wm/WindowManagerInternal.java
++++ b/services/core/java/com/android/server/wm/WindowManagerInternal.java
+@@ -1249,4 +1249,10 @@ public abstract class WindowManagerInternal {
+      * @throws RuntimeException if the payload cannot be written to the settings file.
+      */
+     public abstract void restoreDisplayWindowSettings(int userId, byte[] payload);
++
++    /**
++     * Waydroid task streams: the app that asked for the biometric/credential prompt, so the
++     * prompt shows on that app's card.
++     */
++    public abstract void setWaydroidAuthRequester(int uid);
+ }
+diff --git a/services/core/java/com/android/server/wm/WindowManagerService.java b/services/core/java/com/android/server/wm/WindowManagerService.java
+index c4fd7cad4..0dd672885 100644
+--- a/services/core/java/com/android/server/wm/WindowManagerService.java
++++ b/services/core/java/com/android/server/wm/WindowManagerService.java
+@@ -655,6 +655,9 @@ public class WindowManagerService extends IWindowManager.Stub
+      * Mapping of displayId to {@link DisplayImePolicy}.
+      * Note that this can be accessed without holding the lock.
+      */
++    /** See {@link WindowManagerInternal#setWaydroidAuthRequester}. */
++    volatile int mWaydroidAuthRequesterUid = android.os.Process.INVALID_UID;
++
+     volatile Map<Integer, Integer> mDisplayImePolicyCache = Collections.unmodifiableMap(
+             new ArrayMap<>());
+ 
+@@ -8141,6 +8144,11 @@ public class WindowManagerService extends IWindowManager.Stub
+ 
+     private final class LocalService extends WindowManagerInternal {
+ 
++        @Override
++        public void setWaydroidAuthRequester(int uid) {
++            mWaydroidAuthRequesterUid = uid;
++        }
++
+         @Override
+         public AccessibilityControllerInternal getAccessibilityController() {
+             return AccessibilityController.getAccessibilityControllerInternal(
+diff --git a/services/tests/wmtests/src/com/android/server/wm/DisplayContentTests.java b/services/tests/wmtests/src/com/android/server/wm/DisplayContentTests.java
+index ef8e81157..c62a9577f 100644
+--- a/services/tests/wmtests/src/com/android/server/wm/DisplayContentTests.java
++++ b/services/tests/wmtests/src/com/android/server/wm/DisplayContentTests.java
+@@ -61,6 +61,7 @@ import static android.view.WindowManager.LayoutParams.TYPE_APPLICATION_STARTING;
+ import static android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+ import static android.view.WindowManager.LayoutParams.TYPE_INPUT_METHOD;
+ import static android.view.WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG;
++import static android.view.WindowManager.LayoutParams.TYPE_KEYGUARD_DIALOG;
+ import static android.view.WindowManager.LayoutParams.TYPE_NAVIGATION_BAR;
+ import static android.view.WindowManager.LayoutParams.TYPE_NOTIFICATION_SHADE;
+ import static android.view.WindowManager.LayoutParams.TYPE_SCREENSHOT;
+@@ -210,8 +211,32 @@ public class DisplayContentTests extends WindowTestsBase {
+         verify(mTransaction).setMetadata(popup.mSurfaceControl, 0x57590001, parent.mTaskId);
+         verify(mTransaction).setMetadata(popup.mSurfaceAnimator.mLeash, 0x57590001,
+                 parent.mTaskId);
+-        verify(mTransaction).setMetadata(popup.mSurfaceControl, 0x57590002, 1);
+-        verify(mTransaction).setMetadata(parent.mSurfaceControl, 0x57590002, 0);
++    }
++
++    private Task waydroidCardTask(int uid) {
++        final Task task = new TaskBuilder(mSupervisor).setDisplay(mDisplayContent).build();
++        new ActivityBuilder(mAtm).setTask(task).setUid(uid).build();
++        doReturn(true).when(task.getRootTask()).isVisible();
++        doReturn(true).when(task.getTopNonFinishingActivity()).occludesParent();
++        return task.getRootTask();
++    }
++
++    @SetupWindows(addAllCommonWindows = true)
++    @Test
++    public void testWaydroidAuthPromptShowsWithRequester() {
++        final Task requester = waydroidCardTask(10200);
++        final Task focused = waydroidCardTask(10300);
++        mDisplayContent.mFocusedApp = focused.getTopNonFinishingActivity();
++        final WindowState prompt = newWindowBuilder("prompt", TYPE_KEYGUARD_DIALOG).build();
++        mWm.mWaydroidAuthRequesterUid = 10200;
++        clearInvocations(mTransaction);
++
++        mDisplayContent.updateWaydroidTaskCards();
++
++        verify(mTransaction).setRelativeLayer(eq(prompt.mToken.mSurfaceControl),
++                eq(requester.mSurfaceControl), anyInt());
++        verify(mTransaction, never()).setRelativeLayer(
++                eq(mStatusBarWindow.mToken.mSurfaceControl), any(), anyInt());
+     }
+ 
+     @Test

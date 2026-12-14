@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Wed, 9 Dec 2026 21:54:52 +0200
+Subject: [PATCH] surfaceflinger: stream the subtree of each card root
+
+WM now marks one layer per host window and layers every window that
+belongs to it underneath. Stream that subtree as the card and drop the
+window-type, uid and focus logic.
+
+Change-Id: I07ca274ac3f7e2a004aebf1423a8892cbe19f4e6
+---
+ .../surfaceflinger/WaydroidTaskStreams.cpp    | 81 +++++--------------
+ 1 file changed, 22 insertions(+), 59 deletions(-)
+
+diff --git a/services/surfaceflinger/WaydroidTaskStreams.cpp b/services/surfaceflinger/WaydroidTaskStreams.cpp
+index 758e66d6..4b00f551 100644
+--- a/services/surfaceflinger/WaydroidTaskStreams.cpp
++++ b/services/surfaceflinger/WaydroidTaskStreams.cpp
+@@ -250,77 +250,40 @@ sp<IBinder> WaydroidTaskStreams::inputToken(int32_t card) {
+ }
+ 
+ void WaydroidTaskStreams::onCompositionPresented(const frontend::LayerHierarchy& hierarchy) {
+-    // Private WM metadata, published atomically with the surface scene.
++    // WM tags the root layer of each host window with its card id: a host
++    // window's own task area, or a task still in the default one. The card is
++    // that layer's subtree, including what WM layered relative to it.
+     constexpr uint32_t kCard = 0x57590001;
+-    constexpr uint32_t kFocused = 0x57590002;
+-    constexpr uint32_t kUid = 0x57590003;
+     std::vector<TaskCapture> tasks;
+     std::unordered_set<int32_t> seenTasks;
+     std::unordered_map<int32_t, size_t> cards;
+-    std::unordered_map<int32_t, int32_t> uidCards;
+-    std::vector<std::pair<int32_t, int32_t>> owners;
+-    int32_t focusedCard = -1;
+     // (task index, task layer)
+     std::vector<std::pair<size_t, const frontend::LayerHierarchy*>> roots;
+-    auto collect = [](const frontend::LayerHierarchy& root, auto& ids) {
+-        root.traverse([&](const auto& node, const auto& path) {
+-            if (path.variant == frontend::LayerHierarchy::Variant::Detached) return false;
+-            ids.insert(node.getLayer()->id);
+-            return true;
+-        });
+-    };
+     hierarchy.traverse([&](const auto& node, const auto& path) {
+         if (path.variant == frontend::LayerHierarchy::Variant::Detached) return false;
+         const auto& metadata = node.getLayer()->metadata;
+-        if (!metadata.has(gui::METADATA_TASK_ID)) return true;
+-        const int32_t taskId = metadata.getInt32(gui::METADATA_TASK_ID, 0);
+-        if (!seenTasks.insert(taskId).second) return false;
+-        const int32_t cardId = metadata.getInt32(kCard, taskId);
++        if (!metadata.has(kCard)) return true;
++        const int32_t cardId = metadata.getInt32(kCard, -1);
+         auto [it, inserted] = cards.emplace(cardId, tasks.size());
+         if (inserted) tasks.push_back({cardId, {}, {}});
+-        auto& task = tasks[it->second];
+-        task.members.push_back(static_cast<uint32_t>(taskId));
+-        roots.emplace_back(it->second, &node);
+-        collect(node, task.layerIds);
+-        const int32_t uid = metadata.getInt32(kUid, -1);
+-        if (uid >= 0) {
+-            uidCards[uid] = cardId;
+-            owners.emplace_back(uid, cardId);
+-        }
+-        if (metadata.getInt32(kFocused, 0)) focusedCard = cardId;
+-        return false;
+-    });
+-    for (const auto& [uid, card] : owners) {
+-        if (card == focusedCard) uidCards[uid] = card;
+-    }
+-    // Window type metadata belongs to the window container; include its
+-    // descendants, but never descend through a task already captured above.
+-    hierarchy.traverse([&](const auto& node, const auto& path) {
+-        if (path.variant == frontend::LayerHierarchy::Variant::Detached) return false;
+-        const auto& metadata = node.getLayer()->metadata;
+-        if (metadata.has(gui::METADATA_TASK_ID)) return false;
+-        const int32_t type = metadata.getInt32(gui::METADATA_WINDOW_TYPE, 0);
+-        int32_t card = -1;
+-        switch (type) {
+-            case 2011: // IME
+-            case 2012: // IME dialog
+-            case 2005: // Toast
+-            case 2008: // System dialog
+-            case 2003: // System alert (crash/ANR)
+-            case 2010: // System error
+-                card = focusedCard;
+-                break;
+-            case 2038: { // Application overlay
+-                auto owner = uidCards.find(metadata.getInt32(gui::METADATA_OWNER_UID,
+-                        static_cast<int32_t>(node.getLayer()->ownerUid.val())));
+-                if (owner != uidCards.end()) card = owner->second;
+-                break;
++        const size_t index = it->second;
++        node.traverse([&](const auto& child, const auto& childPath) {
++            if (childPath.variant == frontend::LayerHierarchy::Variant::Detached) return false;
++            tasks[index].layerIds.insert(child.getLayer()->id);
++            return true;
++        });
++        // The tasks it shows, for the HAL's task-to-card map.
++        node.traverse([&](const auto& child, const auto& childPath) {
++            if (childPath.variant != frontend::LayerHierarchy::Variant::Attached) return false;
++            const auto& childMetadata = child.getLayer()->metadata;
++            if (!childMetadata.has(gui::METADATA_TASK_ID)) return true;
++            const int32_t taskId = childMetadata.getInt32(gui::METADATA_TASK_ID, 0);
++            if (seenTasks.insert(taskId).second) {
++                tasks[index].members.push_back(static_cast<uint32_t>(taskId));
++                roots.emplace_back(index, &child);
+             }
+-            default:
+-                return true;
+-        }
+-        auto target = cards.find(card);
+-        if (target != cards.end()) collect(node, tasks[target->second].layerIds);
++            return false;
++        });
+         return false;
+     });
+ 

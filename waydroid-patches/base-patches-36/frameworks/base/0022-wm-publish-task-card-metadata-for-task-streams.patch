@@ -4,20 +4,22 @@ Date: Thu, 5 Nov 2026 15:58:28 +0200
 Subject: [PATCH] wm: publish task card metadata for task streams
 
 Tag root tasks with card, focus and uid metadata, and name crash/ANR
-dialog surfaces so the hwcomposer can place them.
+dialog surfaces so the hwcomposer can place them. Every task in a task
+display area made by an organizer shares that area's card, so a host
+window is one card.
 
 Change-Id: I71db8eea56dd4f2c0052753a76cd69adc86fda4a
 ---
- .../com/android/server/wm/DisplayContent.java | 39 ++++++++++
+ .../com/android/server/wm/DisplayContent.java | 61 +++++++++++++++
  .../server/wm/WindowStateAnimator.java        |  8 ++
  .../server/wm/DisplayContentTests.java        | 75 +++++++++++++++++++
- 3 files changed, 122 insertions(+)
+ 3 files changed, 144 insertions(+)
 
 diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
-index 96860526c..0fd446e2c 100644
+index 96860526c..11bebb000 100644
 --- a/services/core/java/com/android/server/wm/DisplayContent.java
 +++ b/services/core/java/com/android/server/wm/DisplayContent.java
-@@ -5703,10 +5703,49 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+@@ -5703,10 +5703,71 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
          child.assignRelativeLayer(t, mImeWindowsContainer.getSurfaceControl(), 1);
      }
  
@@ -31,12 +33,34 @@ index 96860526c..0fd446e2c 100644
 +        if (mDisplayId != DEFAULT_DISPLAY) {
 +            return;
 +        }
++        // An area made for one host window is one card, named by its oldest task. Not by
++        // its bottom one: z-order changes when a task moves to front, and a renamed card
++        // makes the HAL close the host window and open another.
++        final android.util.ArrayMap<TaskDisplayArea, Integer> areaCards =
++                new android.util.ArrayMap<>();
++        forAllRootTasks((java.util.function.Consumer<Task>) task -> {
++            final TaskDisplayArea tda = task.getDisplayArea();
++            if (tda != null && tda.mCreatedByOrganizer) {
++                final Integer card = areaCards.get(tda);
++                if (card == null || task.mTaskId < card) {
++                    areaCards.put(tda, task.mTaskId);
++                }
++            }
++        });
 +        final Task[] below = {null};
++        final TaskDisplayArea[] area = {null};
 +        final Task focused = mFocusedApp != null ? mFocusedApp.getRootTask() : null;
 +        forAllRootTasks((java.util.function.Consumer<Task>) task -> {
 +            final ActivityRecord top = task.getTopNonFinishingActivity();
++            final TaskDisplayArea tda = task.getDisplayArea();
++            if (tda != area[0]) {
++                area[0] = tda;
++                below[0] = null;
++            }
 +            int card = task.mTaskId;
-+            if (task.isVisible() && top != null && !task.isActivityTypeHomeOrRecents()) {
++            if (tda != null && tda.mCreatedByOrganizer) {
++                card = areaCards.get(tda);
++            } else if (task.isVisible() && top != null && !task.isActivityTypeHomeOrRecents()) {
 +                if (!top.occludesParent() && below[0] != null
 +                        && below[0].mUserId == task.mUserId) {
 +                    card = below[0].mTaskId;

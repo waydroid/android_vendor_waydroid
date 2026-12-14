@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Wed, 9 Dec 2026 22:03:13 +0200
+Subject: [PATCH] wm: keep keys and IME insets inside their host window
+
+A prompt placed on another host window took key focus from the window
+the user was in. And every window got the inset of a keyboard that
+showed in a different host window. Leave both to the host window they
+belong to.
+
+Change-Id: I377dbf6ddd9cc7f4822a4582b3a9885cb569a7ca
+---
+ .../com/android/server/wm/DisplayContent.java | 79 +++++++++++++------
+ .../com/android/server/wm/InsetsPolicy.java   | 20 +++++
+ 2 files changed, 74 insertions(+), 25 deletions(-)
+
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index da2cfb696..ff67da537 100644
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -884,6 +884,12 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+             }
+         }
+ 
++        // Waydroid task streams: a prompt or overlay in another host window must not take
++        // the keys of the one the user is in.
++        if (isInUnfocusedWaydroidCard(w)) {
++            return false;
++        }
++
+         final ActivityRecord activity = w.mActivityRecord;
+ 
+         if (focusedApp == null) {
+@@ -5717,6 +5723,9 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+     private static final int WAYDROID_PLACED_LAYER = 100000;
+     /** Window tokens layered onto a card root by placeWaydroidWindows. */
+     private final android.util.ArraySet<WindowToken> mWaydroidPlaced = new android.util.ArraySet<>();
++    /** Root task -> card, as of the last updateWaydroidTaskCards. */
++    private final java.util.LinkedHashMap<Task, Integer> mWaydroidTaskCards =
++            new java.util.LinkedHashMap<>();
+ 
+     static boolean waydroidTaskStreams() {
+         return android.os.SystemProperties.getBoolean("persist.waydroid.task_streams", false);
+@@ -5780,8 +5789,50 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+             tagWaydroidCardRoot(t, task, card);
+             roots.put(card, task); // bottom to top: the topmost task of the card
+         }, false /* traverseTopToBottom */);
++        mWaydroidTaskCards.clear();
++        mWaydroidTaskCards.putAll(taskCards);
++        placeWaydroidWindows(t, roots);
++    }
++
++    /** The card {@code w} is streamed with, or -1 for none or with task streams off. */
++    int waydroidCardOf(WindowState w) {
++        if (mDisplayId != DEFAULT_DISPLAY || !waydroidTaskStreams()) return -1;
++        return waydroidCardOfWindow(w);
++    }
++
++    private int waydroidCardOfWindow(WindowState w) {
++        while (w.isChildWindow()) w = w.getParentWindow();
++        final Task task = w.getTask();
++        if (task != null) return mWaydroidTaskCards.getOrDefault(task.getRootTask(), -1);
+         final Task focused = mFocusedApp != null ? mFocusedApp.getRootTask() : null;
+-        placeWaydroidWindows(t, taskCards, roots, focused);
++        final int focusedCard =
++                focused != null ? mWaydroidTaskCards.getOrDefault(focused, -1) : -1;
++        switch (w.mAttrs.type) {
++            case TYPE_KEYGUARD_DIALOG: // biometric/credential prompt
++                return waydroidCardForUid(mWaydroidTaskCards, focused,
++                        mWmService.mWaydroidAuthRequesterUid, focusedCard);
++            case TYPE_APPLICATION_OVERLAY:
++                return waydroidCardForUid(mWaydroidTaskCards, focused, w.getOwningUid(), -1);
++            case TYPE_TOAST:
++                return waydroidCardForUid(mWaydroidTaskCards, focused, w.getOwningUid(),
++                        focusedCard);
++            case TYPE_SYSTEM_DIALOG:
++            case TYPE_SYSTEM_ALERT:
++            case TYPE_SYSTEM_ERROR:
++                return focusedCard;
++            default:
++                return -1;
++        }
++    }
++
++    /** Whether {@code w} sits in a card other than the focused app's. */
++    boolean isInUnfocusedWaydroidCard(WindowState w) {
++        final int card = waydroidCardOf(w);
++        if (card < 0 || mFocusedApp == null) return false;
++        final Task focused = mFocusedApp.getRootTask();
++        final int focusedCard =
++                focused != null ? mWaydroidTaskCards.getOrDefault(focused, -1) : -1;
++        return focusedCard >= 0 && card != focusedCard;
+     }
+ 
+     private static void tagWaydroidCardRoot(SurfaceControl.Transaction t, WindowContainer wc,
+@@ -5799,9 +5850,7 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+      * assignRelativeLayerForIme), so it is in its target's card.
+      */
+     private void placeWaydroidWindows(SurfaceControl.Transaction t,
+-            java.util.LinkedHashMap<Task, Integer> taskCards,
+-            java.util.HashMap<Integer, WindowContainer> roots, Task focused) {
+-        final int focusedCard = focused != null ? taskCards.getOrDefault(focused, -1) : -1;
++            java.util.HashMap<Integer, WindowContainer> roots) {
+         final android.util.ArrayMap<WindowToken, WindowContainer> placement =
+                 new android.util.ArrayMap<>();
+         final java.util.ArrayList<WindowToken> order = new java.util.ArrayList<>();
+@@ -5809,27 +5858,7 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+             if (w.getTask() != null || w.isChildWindow() || placement.containsKey(w.mToken)) {
+                 return;
+             }
+-            final int card;
+-            switch (w.mAttrs.type) {
+-                case TYPE_KEYGUARD_DIALOG: // biometric/credential prompt
+-                    card = waydroidCardForUid(taskCards, focused,
+-                            mWmService.mWaydroidAuthRequesterUid, focusedCard);
+-                    break;
+-                case TYPE_APPLICATION_OVERLAY:
+-                    card = waydroidCardForUid(taskCards, focused, w.getOwningUid(), -1);
+-                    break;
+-                case TYPE_TOAST:
+-                    card = waydroidCardForUid(taskCards, focused, w.getOwningUid(), focusedCard);
+-                    break;
+-                case TYPE_SYSTEM_DIALOG:
+-                case TYPE_SYSTEM_ALERT:
+-                case TYPE_SYSTEM_ERROR:
+-                    card = focusedCard;
+-                    break;
+-                default:
+-                    card = -1;
+-            }
+-            final WindowContainer root = roots.get(card);
++            final WindowContainer root = roots.get(waydroidCardOfWindow(w));
+             if (root != null && root.mSurfaceControl != null) {
+                 placement.put(w.mToken, root);
+                 order.add(w.mToken);
+diff --git a/services/core/java/com/android/server/wm/InsetsPolicy.java b/services/core/java/com/android/server/wm/InsetsPolicy.java
+index 0a92eea02..65b87c32d 100644
+--- a/services/core/java/com/android/server/wm/InsetsPolicy.java
++++ b/services/core/java/com/android/server/wm/InsetsPolicy.java
+@@ -517,6 +517,18 @@ class InsetsPolicy {
+                 state.addSource(navSource);
+             }
+             return state;
++        } else if (isImeInOtherWaydroidCard(w)) {
++            // Waydroid task streams: the IME is streamed only with its target's host window.
++            final InsetsSource originalImeSource = originalState.peekSource(ID_IME);
++            if (originalImeSource != null && originalImeSource.isVisible()) {
++                final InsetsState state = copyState
++                        ? new InsetsState(originalState)
++                        : originalState;
++                final InsetsSource imeSource = new InsetsSource(originalImeSource);
++                imeSource.setVisible(false);
++                state.addSource(imeSource);
++                return state;
++            }
+         } else if (w.mImeInsetsConsumed) {
+             // Set the IME source (if there is one) to be invisible if it has been consumed.
+             final InsetsSource originalImeSource = originalState.peekSource(ID_IME);
+@@ -548,6 +560,14 @@ class InsetsPolicy {
+         return originalState;
+     }
+ 
++    private boolean isImeInOtherWaydroidCard(@NonNull WindowState w) {
++        final WindowState imeTarget = mDisplayContent.getImeLayeringTarget();
++        if (imeTarget == null) return false;
++        final int card = mDisplayContent.waydroidCardOf(w);
++        final int imeCard = mDisplayContent.waydroidCardOf(imeTarget);
++        return card >= 0 && imeCard >= 0 && card != imeCard;
++    }
++
+     @NonNull
+     private InsetsState adjustInsetsForRoundedCorners(@Nullable WindowToken token,
+             @NonNull InsetsState originalState, boolean copyState) {

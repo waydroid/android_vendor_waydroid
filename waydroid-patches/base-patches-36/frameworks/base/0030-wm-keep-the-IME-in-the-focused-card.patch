@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Mon, 14 Dec 2026 11:06:18 +0200
+Subject: [PATCH 30/30] wm: keep the IME in the focused card
+
+Every card is visible, so the topmost IME-capable window by z-order
+could be in another card. The keyboard then drew into that window while
+still taking taps in the focused one.
+
+Change-Id: I7862db0435c122b945ab3f4fd4abe7446bb1a0bf
+---
+ services/core/java/com/android/server/wm/DisplayContent.java | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index 2a6322b2d..a05f5b0f9 100644
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -1021,7 +1021,9 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+             Slog.i(TAG_WM, "Checking window @" + w + " fl=0x"
+                     + Integer.toHexString(w.mAttrs.flags));
+         }
+-        return w.canBeImeLayeringTarget();
++        // Every card is visible, so z-order alone would put the IME in whichever card is
++        // topmost; keep it in the focused one.
++        return w.canBeImeLayeringTarget() && !isInUnfocusedWaydroidCard(w);
+     };
+ 
+     private final Consumer<WindowState> mApplyPostLayoutPolicy =

@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Mon, 14 Dec 2026 11:06:17 +0200
+Subject: [PATCH 29/30] wm: hand out card input tokens and mark settling cards
+
+The Waydroid task HAL asks for the input token of a card; answer with
+the top visible activity that has an input window. Also tag a card root
+while a transition moves it, so SurfaceFlinger holds its frames back
+instead of guessing from geometry.
+
+Change-Id: I587a3d4e24e3b2f40586f8745e85571924a7eda8
+---
+ .../server/wm/ActivityTaskManagerService.java | 23 +++++++++++++
+ .../com/android/server/wm/DisplayContent.java | 34 ++++++++++++++++---
+ 2 files changed, 53 insertions(+), 4 deletions(-)
+
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+index 7e0b56ce9..d9a20dbbf 100644
+--- a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
++++ b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+@@ -6274,6 +6274,9 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+     @Override
+     public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+             throws RemoteException {
++        if (code == WAYDROID_GET_CARD_INPUT_TOKEN) {
++            return onWaydroidGetCardInputToken(data, reply);
++        }
+         try {
+             return super.onTransact(code, data, reply, flags);
+         } catch (RuntimeException e) {
+@@ -6281,6 +6284,26 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+         }
+     }
+ 
++    // Waydroid task HAL: the token host input for a card goes to. Private code, no AIDL, so
++    // the HAL's hand-written proxy and every other transaction number stay as they are.
++    private static final int WAYDROID_GET_CARD_INPUT_TOKEN = 0x57440002;
++
++    private boolean onWaydroidGetCardInputToken(Parcel data, Parcel reply) {
++        final int uid = Binder.getCallingUid();
++        if (uid != Process.ROOT_UID && uid != Process.SYSTEM_UID) {
++            throw new SecurityException("Waydroid card tokens are for the task HAL only");
++        }
++        data.enforceInterface(IActivityTaskManager.DESCRIPTOR);
++        final int card = data.readInt();
++        final IBinder token;
++        synchronized (mGlobalLock) {
++            final DisplayContent dc = mRootWindowContainer.getDefaultDisplay();
++            token = dc != null ? dc.waydroidCardInputToken(card) : null;
++        }
++        reply.writeStrongBinder(token);
++        return true;
++    }
++
+     /** Provides the full stack traces of non-security exception that occurs in onTransact. */
+     static RuntimeException logAndRethrowRuntimeExceptionOnTransact(String name,
+             RuntimeException e) {
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index ff67da537..2a6322b2d 100644
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -5719,6 +5719,8 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+     // Private SF capture metadata; keep in sync with WaydroidTaskStreams.cpp. A layer carrying
+     // it is the root of a host window: SF streams that layer's subtree, nothing else.
+     private static final int WAYDROID_CARD = 0x57590001;
++    // 1 while a transition moves the card root: SF holds the card's last frame until it is 0.
++    private static final int WAYDROID_CARD_SETTLING = 0x57590004;
+     // Above the tasks of a card root, in the order the windows had on the display.
+     private static final int WAYDROID_PLACED_LAYER = 100000;
+     /** Window tokens layered onto a card root by placeWaydroidWindows. */
+@@ -5726,6 +5728,9 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+     /** Root task -> card, as of the last updateWaydroidTaskCards. */
+     private final java.util.LinkedHashMap<Task, Integer> mWaydroidTaskCards =
+             new java.util.LinkedHashMap<>();
++    /** Card -> the container whose surface is its root, as of the last update. */
++    private final java.util.HashMap<Integer, WindowContainer> mWaydroidCardRoots =
++            new java.util.HashMap<>();
+ 
+     static boolean waydroidTaskStreams() {
+         return android.os.SystemProperties.getBoolean("persist.waydroid.task_streams", false);
+@@ -5755,7 +5760,8 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+         });
+         for (int i = 0; i < areaCards.size(); i++) {
+             final TaskDisplayArea tda = areaCards.keyAt(i);
+-            tagWaydroidCardRoot(t, tda, areaCards.valueAt(i));
++            tagWaydroidCardRoot(t, tda, areaCards.valueAt(i),
++                    tda.getRootTask(mTransitionController::inTransition) != null);
+             roots.put(areaCards.valueAt(i), tda);
+         }
+         // Tasks still in the default area are cards of their own. A translucent task joins
+@@ -5786,14 +5792,31 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+                 below[0] = null;
+             }
+             taskCards.put(task, card);
+-            tagWaydroidCardRoot(t, task, card);
++            tagWaydroidCardRoot(t, task, card, mTransitionController.inTransition(task));
+             roots.put(card, task); // bottom to top: the topmost task of the card
+         }, false /* traverseTopToBottom */);
+         mWaydroidTaskCards.clear();
+         mWaydroidTaskCards.putAll(taskCards);
++        mWaydroidCardRoots.clear();
++        mWaydroidCardRoots.putAll(roots);
+         placeWaydroidWindows(t, roots);
+     }
+ 
++    /**
++     * The application token host input for {@code card} goes to: its topmost visible activity
++     * with an input window. Null when it has none, e.g. while its host window is hidden.
++     */
++    IBinder waydroidCardInputToken(int card) {
++        final WindowContainer root = mWaydroidCardRoots.get(card);
++        if (root == null) return null;
++        final java.util.function.Predicate<WindowState> input =
++                w -> w.mInputChannelToken != null && w.isVisible();
++        final ActivityRecord top = root.getActivity(
++                (java.util.function.Predicate<ActivityRecord>) a -> a.isVisible()
++                        && a.getWindow(input) != null);
++        return top != null ? top.token : null;
++    }
++
+     /** The card {@code w} is streamed with, or -1 for none or with task streams off. */
+     int waydroidCardOf(WindowState w) {
+         if (mDisplayId != DEFAULT_DISPLAY || !waydroidTaskStreams()) return -1;
+@@ -5836,10 +5859,13 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+     }
+ 
+     private static void tagWaydroidCardRoot(SurfaceControl.Transaction t, WindowContainer wc,
+-            int card) {
++            int card, boolean settling) {
+         final SurfaceControl[] surfaces = {wc.mSurfaceControl, wc.mSurfaceAnimator.mLeash};
+         for (SurfaceControl surface : surfaces) {
+-            if (surface != null) t.setMetadata(surface, WAYDROID_CARD, card);
++            if (surface != null) {
++                t.setMetadata(surface, WAYDROID_CARD, card);
++                t.setMetadata(surface, WAYDROID_CARD_SETTLING, settling ? 1 : 0);
++            }
+         }
+     }
+ 

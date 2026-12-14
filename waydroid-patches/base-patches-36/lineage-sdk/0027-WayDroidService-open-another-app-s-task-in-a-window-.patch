@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Wed, 9 Dec 2026 22:02:16 +0200
+Subject: [PATCH] WayDroidService: open another app's task in a window of its
+ own
+
+WM starts a task in the area of the activity that launched it, so a
+link opened in another app showed up inside the caller's window. Move
+an opaque task of another package into an area of its own. Translucent
+ones, such as dialogs, stay with the caller.
+
+Change-Id: I4549b137780799c4d2215558d96280df00283227
+---
+ .../platform/internal/WaydroidHostAreas.java  | 23 ++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java b/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java
+index be430a46..b21b0856 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java
+@@ -40,7 +40,8 @@ import java.util.List;
+  * Root tasks only occlude siblings in the same area, so the app behind another host
+  * window stays visible and resumed. Android hides nothing on its own: the host
+  * decides through setHidden. Tasks an app starts land in its area (WM launches into
+- * the source activity's area), so they share its card.
++ * the source activity's area), so they share its card, unless they belong to another
++ * app and cover the window: a link opened in that app gets a window of its own.
+  */
+ final class WaydroidHostAreas {
+     private static final String TAG = "WaydroidHostAreas";
+@@ -49,6 +50,8 @@ final class WaydroidHostAreas {
+     private final DisplayAreaOrganizer mOrganizer = new DisplayAreaOrganizer(Runnable::run);
+     // Area feature id -> area.
+     private final SparseArray<WindowContainerToken> mAreas = new SparseArray<>();
++    // Area feature id -> package of the task it was made for.
++    private final SparseArray<String> mOwners = new SparseArray<>();
+     private int mSerial;
+ 
+     /**
+@@ -58,7 +61,7 @@ final class WaydroidHostAreas {
+     synchronized void place(int taskId) {
+         RunningTaskInfo task = findTask(taskId);
+         WindowContainerToken own = task != null ? mAreas.get(task.displayAreaFeatureId) : null;
+-        if (own != null) {
++        if (own != null && !isOtherAppsWindow(task)) {
+             // A task coming to front must draw. A hidden area draws nothing, so the HAL
+             // would never make the host window whose activation shows the area again.
+             WindowContainerTransaction wct = new WindowContainerTransaction();
+@@ -67,7 +70,7 @@ final class WaydroidHostAreas {
+             return;
+         }
+         if (task == null || task.displayId != DEFAULT_DISPLAY
+-                || task.displayAreaFeatureId != FEATURE_DEFAULT_TASK_CONTAINER
++                || (own == null && task.displayAreaFeatureId != FEATURE_DEFAULT_TASK_CONTAINER)
+                 || task.getActivityType() != ACTIVITY_TYPE_STANDARD
+                 || task.getWindowingMode() == WINDOWING_MODE_PINNED) {
+             return;
+@@ -77,6 +80,7 @@ final class WaydroidHostAreas {
+                     FEATURE_ROOT, "WaydroidHostWindow" + mSerial++);
+             WindowContainerToken area = info.getDisplayAreaInfo().token;
+             mAreas.put(info.getDisplayAreaInfo().featureId, area);
++            mOwners.put(info.getDisplayAreaInfo().featureId, packageOf(task));
+             WindowContainerTransaction wct = new WindowContainerTransaction();
+             wct.reparent(task.token, area, true /* onTop */);
+             mOrganizer.applyTransaction(wct);
+@@ -86,6 +90,18 @@ final class WaydroidHostAreas {
+         }
+     }
+ 
++    /** An opaque task of another app than the one its area was made for. */
++    private boolean isOtherAppsWindow(RunningTaskInfo task) {
++        String owner = mOwners.get(task.displayAreaFeatureId);
++        String pkg = packageOf(task);
++        return owner != null && pkg != null && !owner.equals(pkg)
++                && !task.isTopActivityTransparent;
++    }
++
++    private static String packageOf(RunningTaskInfo task) {
++        return task.baseActivity != null ? task.baseActivity.getPackageName() : null;
++    }
++
+     /** Hides or shows every task in the area holding taskId. Returns false if it has none. */
+     synchronized boolean setHidden(int taskId, boolean hidden) {
+         RunningTaskInfo task = findTask(taskId);
+@@ -129,6 +145,7 @@ final class WaydroidHostAreas {
+         } catch (RuntimeException e) {
+             Log.w(TAG, "Could not delete area " + mAreas.keyAt(index) + ": " + e);
+         }
++        mOwners.remove(mAreas.keyAt(index));
+         mAreas.removeAt(index);
+     }
+ 
