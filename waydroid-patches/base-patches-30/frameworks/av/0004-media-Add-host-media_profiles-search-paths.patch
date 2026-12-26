@@ -4,15 +4,21 @@ Date: Fri, 21 May 2021 00:59:04 +0430
 Subject: [PATCH] media: Add host media_profiles search paths
 
 ---
- media/libmedia/MediaProfiles.cpp | 4 +++-
- 1 file changed, 3 insertions(+), 1 deletion(-)
+ media/libmedia/MediaProfiles.cpp | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
 
 diff --git a/media/libmedia/MediaProfiles.cpp b/media/libmedia/MediaProfiles.cpp
-index 8be961c9fe..41ccf65022 100644
+index 8be961c..ccc6318 100644
 --- a/media/libmedia/MediaProfiles.cpp
 +++ b/media/libmedia/MediaProfiles.cpp
-@@ -42,8 +42,10 @@ std::array<char const*, 5> const& getXmlPaths() {
-     static std::array<std::string const, 5> const paths =
+@@ -38,12 +38,14 @@ namespace android {
+ namespace /* unnamed */ {
+ 
+ // Returns a list of possible paths for the media_profiles XML file.
+-std::array<char const*, 5> const& getXmlPaths() {
+-    static std::array<std::string const, 5> const paths =
++std::array<char const*, 7> const& getXmlPaths() {
++    static std::array<std::string const, 7> const paths =
          []() -> decltype(paths) {
              // Directories for XML file that will be searched (in this order).
 -            constexpr std::array<char const*, 4> searchDirs = {
@@ -23,3 +29,28 @@ index 8be961c9fe..41ccf65022 100644
                  "odm/etc/",
                  "vendor/etc/",
                  "system/etc/",
+@@ -63,15 +65,19 @@ std::array<char const*, 5> const& getXmlPaths() {
+                      searchDirs[1] + fileName,
+                      searchDirs[2] + fileName,
+                      searchDirs[3] + fileName,
++                     searchDirs[4] + fileName,
++                     searchDirs[5] + fileName,
+                      "system/etc/media_profiles_V1_0.xml" // System fallback
+                    };
+         }();
+-    static std::array<char const*, 5> const cPaths = {
++    static std::array<char const*, 7> const cPaths = {
+             paths[0].data(),
+             paths[1].data(),
+             paths[2].data(),
+             paths[3].data(),
+-            paths[4].data()
++            paths[4].data(),
++            paths[5].data(),
++            paths[6].data()
+         };
+     return cPaths;
+ }
+-- 
+2.48.1
+
