@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Tue, 22 Dec 2026 11:04:55 +0200
+Subject: [PATCH] inputflinger: inject scroll events into a task
+
+Lets the SurfaceFlinger replacement deliver host wheel events to the app
+in the window under the pointer.
+
+Change-Id: Ib90c3cf41f87ff9a105ada69229fa866143a2305
+---
+ services/inputflinger/InputManager.cpp | 38 ++++++++++++++++++++++++--
+ 1 file changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/services/inputflinger/InputManager.cpp b/services/inputflinger/InputManager.cpp
+index 75d57be037..bc31a53e08 100644
+--- a/services/inputflinger/InputManager.cpp
++++ b/services/inputflinger/InputManager.cpp
+@@ -19,6 +19,7 @@
+ //#define LOG_NDEBUG 0
+ 
+ #include <array>
++#include <cmath>
+ #include <memory>
+ 
+ #include "InputDispatcherFactory.h"
+@@ -307,11 +308,13 @@ binder::Status InputManager::setFocusedWindow(const gui::FocusRequest& request)
+ // The caller resolves the task to its application token.
+ constexpr uint32_t kWaydroidInjectTaskTouch = 0x57440001;
+ constexpr uint32_t kWaydroidSetKeyTarget = 0x57440003;
++constexpr uint32_t kWaydroidInjectTaskScroll = 0x57440004;
+ constexpr int32_t kMaxTaskTouchPointers = 16;
+ 
+ status_t InputManager::onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+                                   uint32_t flags) {
+-    if (code != kWaydroidInjectTaskTouch && code != kWaydroidSetKeyTarget) {
++    if (code != kWaydroidInjectTaskTouch && code != kWaydroidSetKeyTarget &&
++        code != kWaydroidInjectTaskScroll) {
+         return BnInputFlinger::onTransact(code, data, reply, flags);
+     }
+     CHECK_INTERFACE(IInputFlinger, data, reply);
+@@ -326,7 +329,38 @@ status_t InputManager::onTransact(uint32_t code, const Parcel& data, Parcel* rep
+                 ->setWaydroidKeyTarget(token);
+         return OK;
+     }
+-    return injectTaskTouch(data, reply);
++    if (code == kWaydroidInjectTaskTouch) return injectTaskTouch(data, reply);
++
++    sp<IBinder> token;
++    float x, y, horizontal, vertical;
++    if (data.readStrongBinder(&token) != OK || !token || data.readFloat(&x) != OK ||
++        data.readFloat(&y) != OK || data.readFloat(&horizontal) != OK ||
++        data.readFloat(&vertical) != OK || data.dataAvail() || !std::isfinite(x) ||
++        !std::isfinite(y) || !std::isfinite(horizontal) || !std::isfinite(vertical)) {
++        return BAD_VALUE;
++    }
++
++    PointerProperties pointer{};
++    pointer.id = 0;
++    pointer.toolType = ToolType::MOUSE;
++    PointerCoords coords{};
++    coords.setAxisValue(AMOTION_EVENT_AXIS_X, x);
++    coords.setAxisValue(AMOTION_EVENT_AXIS_Y, y);
++    coords.setAxisValue(AMOTION_EVENT_AXIS_HSCROLL, horizontal);
++    coords.setAxisValue(AMOTION_EVENT_AXIS_VSCROLL, vertical);
++    const nsecs_t now = systemTime(SYSTEM_TIME_MONOTONIC);
++    const IdGenerator ids(IdGenerator::Source::OTHER);
++    MotionEvent event;
++    event.initialize(ids.nextId(), VIRTUAL_KEYBOARD_ID, AINPUT_SOURCE_MOUSE,
++                     ui::LogicalDisplayId::DEFAULT, {}, AMOTION_EVENT_ACTION_SCROLL, 0, {}, 0, 0,
++                     0, MotionClassification::NONE, ui::Transform{}, 1.0f, 1.0f, x, y,
++                     ui::Transform{}, now, now, 1, &pointer, &coords);
++    auto* dispatcher = static_cast<inputdispatcher::InputDispatcher*>(mDispatcher.get());
++    const auto result =
++            dispatcher->injectInputEventToApplication(&event, std::nullopt,
++                                                      os::InputEventInjectionSync::NONE,
++                                                      std::chrono::milliseconds(5000), 0, token);
++    return reply->writeInt32(static_cast<int32_t>(result));
+ }
+ 
+ status_t InputManager::injectTaskTouch(const Parcel& data, Parcel* reply) {

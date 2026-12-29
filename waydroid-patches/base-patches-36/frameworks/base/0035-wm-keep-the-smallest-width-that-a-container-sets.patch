@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Thu, 24 Dec 2026 11:55:25 +0200
+Subject: [PATCH] wm: keep the smallest width that a container sets
+
+Windows of apps that target Android 14 or older got the value of the display
+instead, also in a display area with its own size.
+
+Change-Id: I8836cbda6bebf981bbc5714f3bcbc806c3f58f1a
+---
+ .../java/com/android/server/wm/ConfigurationContainer.java   | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/wm/ConfigurationContainer.java b/services/core/java/com/android/server/wm/ConfigurationContainer.java
+index 9a9c30c1a0..6ef23b7cfb 100644
+--- a/services/core/java/com/android/server/wm/ConfigurationContainer.java
++++ b/services/core/java/com/android/server/wm/ConfigurationContainer.java
+@@ -345,7 +345,10 @@ public abstract class ConfigurationContainer<E extends ConfigurationContainer> {
+             inOutConfig.screenHeightDp = (int) (outConfigBounds.height() / density + 0.5f);
+         }
+         if (inOutConfig.smallestScreenWidthDp == Configuration.SMALLEST_SCREEN_WIDTH_DP_UNDEFINED
+-                && parentWindowingMode == WINDOWING_MODE_FULLSCREEN) {
++                && parentWindowingMode == WINDOWING_MODE_FULLSCREEN
++                // A parent smaller than the display can have a value of its own.
++                && newParentConfiguration.smallestScreenWidthDp
++                        == displayContent.getConfiguration().smallestScreenWidthDp) {
+             // For the case of PIP transition and multi-window environment, the
+             // smallestScreenWidthDp is handled already. Override only if the app is in
+             // fullscreen.

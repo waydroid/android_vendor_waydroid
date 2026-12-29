@@ -1,0 +1,865 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Sat, 26 Dec 2026 13:00:39 +0200
+Subject: [PATCH] WaydroidHostAreas: manage host windows with
+ waydroid-compositor
+
+Register each app window with the compositor and act on the host's
+resize, close, focus and hide events. Turn the app in front first, and
+apply a size again if WM dropped it while the display was changing.
+
+Keep the IME inside the focused window, and tell the host which
+orientations the app on top supports. Every area gets its own organizer,
+because deleting one also deletes the others of the same organizer.
+
+Stock SurfaceFlinger refuses the calls, and the HWC is used as before.
+
+Change-Id: I96b9f9cd4d9fce960efdf03835fd3bf8de73e872
+---
+ .../platform/internal/WayDroidService.java    |  56 +-
+ .../platform/internal/WaydroidHostAreas.java  | 555 +++++++++++++++++-
+ 2 files changed, 582 insertions(+), 29 deletions(-)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+index 6d5760fe81..3e15c55a1f 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+@@ -399,7 +399,11 @@ public class WayDroidService extends LineageSystemService {
+                     mBootLaunch = null;
+                 }
+                 Log.i(TAG, "home took focus from boot-time launch of " + pkg);
+-                frontOrLaunch(pkg, "waydroid:bootLaunch");
++                // A host close can bring Home forward during the boot guard.
++                int taskId = findTaskForPackage(pkg);
++                if (taskId > 0) {
++                    frontTask(taskId);
++                }
+                 return;
+             }
+         } catch (Exception e) {
+@@ -428,20 +432,29 @@ public class WayDroidService extends LineageSystemService {
+         wakeUpDevice(reason);
+ 
+         int taskId = findTaskForPackage(packageName);
+-        if (taskId > 0) {
+-            try {
+-                ActivityTaskManager.getService().moveTaskToFront(null /* appThread */,
+-                        "android", taskId, 0 /* flags */, null /* options */);
+-                return true;
+-            } catch (Exception e) {
+-                Log.w(TAG, "moveTaskToFront(" + taskId + ") failed: " + e);
+-            }
++        if (taskId > 0 && frontTask(taskId)) {
++            // Minimizing the only host window leaves its Android task focused.
++            BackgroundThread.getHandler().post(() -> {
++                if (mWindowMode == MODE_PER_APP) mHostAreas.place(taskId, true);
++            });
++            return true;
+         }
+ 
+         mContext.startActivity(launchIntent);
+         return true;
+     }
+ 
++    private boolean frontTask(int taskId) {
++        try {
++            ActivityTaskManager.getService().moveTaskToFront(null /* appThread */,
++                    "android", taskId, 0 /* flags */, null /* options */);
++            return true;
++        } catch (Exception e) {
++            Log.w(TAG, "moveTaskToFront(" + taskId + ") failed: " + e);
++            return false;
++        }
++    }
++
+     private void saveApplicationIcon(String packageName) {
+         Drawable icon = null;
+         try {
+@@ -759,7 +772,16 @@ public class WayDroidService extends LineageSystemService {
+             ActivityTaskManager.getService().registerTaskStackListener(new TaskStackListener() {
+                 @Override
+                 public void onTaskStackChanged() {
+-                    BackgroundThread.getHandler().post(WayDroidService.this::syncActiveApps);
++                    BackgroundThread.getHandler().post(() -> {
++                        syncActiveApps();
++                        mHostAreas.updateOrientations();
++                    });
++                }
++
++                @Override
++                public void onActivityRequestedOrientationChanged(int taskId, int orientation) {
++                    BackgroundThread.getHandler().post(
++                            () -> mHostAreas.onOrientationRequested(taskId, orientation));
+                 }
+ 
+                 @Override
+@@ -803,8 +825,11 @@ public class WayDroidService extends LineageSystemService {
+                 public void onTaskFocusChanged(int taskId, boolean focused) {
+                     BackgroundThread.getHandler().post(() -> {
+                         pushTaskFocusChanged(taskId, focused);
+-                        if (focused)
++                        if (focused) {
+                             refrontBootLaunch(taskId);
++                            // A task already on top of its own area gets no front move.
++                            placeInHostArea(taskId);
++                        }
+                     });
+                 }
+             });
+@@ -820,6 +845,7 @@ public class WayDroidService extends LineageSystemService {
+     private IWaydroidWindow mWindowHal;
+ 
+     private synchronized IWaydroidWindow getWindowHal() {
++        if (mHostAreas.usesHostCards()) return null;
+         if (mWindowHal == null) {
+             try {
+                 mWindowHal = IWaydroidWindow.getService(false /* retry */);
+@@ -1074,6 +1100,7 @@ public class WayDroidService extends LineageSystemService {
+     }
+ 
+     private void applyWindowMode() {
++        mHostAreas.setFullUi(mWindowMode == MODE_FULL_UI);
+         publishWindowMode();
+         applyNavigationMode();
+     }
+@@ -1084,6 +1111,8 @@ public class WayDroidService extends LineageSystemService {
+         int windowMode = readWindowMode();
+         if (windowMode == mWindowMode)
+             return;
++        Log.i(TAG, "Window mode " + mWindowMode + " -> " + windowMode + ", active_apps "
++                + SystemProperties.get("waydroid.active_apps", "Waydroid"));
+         mWindowMode = windowMode;
+         applyWindowMode();
+         if (windowMode == MODE_PER_APP) {
+@@ -1097,13 +1126,14 @@ public class WayDroidService extends LineageSystemService {
+             }
+         } else {
+             // Full UI stacks every app on the one screen again.
+-            mHostAreas.releaseAll();
++            mHostAreas.releaseAll(windowMode == MODE_CLOSED ? "closed" : "full UI");
+         }
+     }
+ 
+     /* Per-app mode gives each host window its own task display area, see
+      * WaydroidHostAreas. Only on BackgroundThread, after refreshWindowMode. */
+-    private final WaydroidHostAreas mHostAreas = new WaydroidHostAreas();
++    private final WaydroidHostAreas mHostAreas =
++            new WaydroidHostAreas(pkg -> getAppLaunchIntent(pkg) != null);
+ 
+     private void placeInHostArea(int taskId) {
+         if (mWindowMode == MODE_PER_APP)
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java b/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java
+index 05a60c7d10..9f5c2e57fa 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java
+@@ -20,21 +20,40 @@ import static android.app.WindowConfiguration.ACTIVITY_TYPE_STANDARD;
+ import static android.app.WindowConfiguration.WINDOWING_MODE_PINNED;
+ import static android.view.Display.DEFAULT_DISPLAY;
+ import static android.view.WindowManager.TRANSIT_CHANGE;
++import static android.view.Surface.ROTATION_0;
++import static android.view.Surface.ROTATION_90;
+ import static android.window.DisplayAreaOrganizer.FEATURE_DEFAULT_TASK_CONTAINER;
+ import static android.window.DisplayAreaOrganizer.FEATURE_IME;
+ import static android.window.DisplayAreaOrganizer.FEATURE_ROOT;
+ 
+ import android.app.ActivityManager.RunningTaskInfo;
+ import android.app.ActivityTaskManager;
++import android.content.ComponentName;
++import android.content.pm.ActivityInfo;
++import android.content.res.Configuration;
+ import android.graphics.Rect;
++import android.os.Binder;
++import android.os.Handler;
++import android.os.IBinder;
++import android.os.Parcel;
++import android.os.RemoteException;
++import android.os.ServiceManager;
++import android.os.SystemClock;
++import android.util.ArrayMap;
+ import android.util.ArraySet;
++import android.util.DisplayMetrics;
+ import android.util.Log;
+ import android.util.SparseArray;
++import android.view.SurfaceControl;
++import android.view.WindowManagerGlobal;
+ import android.window.DisplayAreaAppearedInfo;
++import android.window.DisplayAreaInfo;
+ import android.window.DisplayAreaOrganizer;
+ import android.window.WindowContainerToken;
+ import android.window.WindowContainerTransaction;
++import android.window.WindowContainerTransactionCallback;
+ 
++import java.util.ArrayList;
+ import java.util.List;
+ 
+ /**
+@@ -49,12 +68,33 @@ import java.util.List;
+ final class WaydroidHostAreas {
+     private static final String TAG = "WaydroidHostAreas";
+     private static final int MAX_TASKS = 200;
++    private static final int REGISTER_CARD = IBinder.FIRST_CALL_TRANSACTION + 0x5740;
++    private static final int UNREGISTER_CARD = REGISTER_CARD + 1;
++    private static final int SET_FULL_UI = REGISTER_CARD + 2;
++    private static final int RAISE_CARD = REGISTER_CARD + 3;
++    private static final int SET_CARD_ORIENTATIONS = REGISTER_CARD + 4;
++    private static final String CARD_INTERFACE = "waydroid.sf.HostCards";
++    private static final int CARD_BOUNDS = 0x57590005;
++    private static final int CARD_RESIZE = IBinder.FIRST_CALL_TRANSACTION;
++    private static final int CARD_CLOSE = CARD_RESIZE + 1;
++    private static final int CARD_ACTIVATE = CARD_RESIZE + 2;
++    private static final int CARD_HIDE = CARD_RESIZE + 3;
++    private static final int CARD_SHOW = CARD_RESIZE + 4;
+ 
+     private final DisplayAreaOrganizer mOrganizer = new DisplayAreaOrganizer(Runnable::run);
++    // Deleting an area also cleans up every area owned by the same organizer binder.
++    private final SparseArray<DisplayAreaOrganizer> mAreaOrganizers = new SparseArray<>();
+     // Area feature id -> area.
+     private final SparseArray<WindowContainerToken> mAreas = new SparseArray<>();
+     // Area feature id -> package of the task it was made for.
+     private final SparseArray<String> mOwners = new SparseArray<>();
++    // The app the host shows each card as. Lomiri cannot show a package it has
++    // no desktop entry for, so such a card takes the name of the card it came from.
++    private final SparseArray<String> mHostNames = new SparseArray<>();
++    private final java.util.function.Predicate<String> mHasHostEntry;
++    private int mFocusedCard = -1;
++    private final SparseArray<HostCard> mCards = new SparseArray<>();
++    private final Handler mCardHandler = com.android.internal.os.BackgroundThread.getHandler();
+     // Task id -> its host window's area size. A task can lose its area, and the
+     // HAL sends a size only when the window changes, so a new area reuses it.
+     private final SparseArray<Rect> mSizes = new SparseArray<>();
+@@ -70,19 +110,50 @@ final class WaydroidHostAreas {
+     private final Rect mImeBounds = new Rect();
+     private int mImeArea = -1;
+ 
++    WaydroidHostAreas(java.util.function.Predicate<String> hasHostEntry) {
++        mHasHostEntry = hasHostEntry;
++    }
++
+     /**
+      * Moves a standard app task out of the default area into an area of its own, or shows
+      * the area it is already in.
+      */
+-    synchronized void place(int taskId) {
++    void place(int taskId) {
++        place(taskId, false);
++    }
++
++    synchronized void place(int taskId, boolean explicitLaunch) {
+         RunningTaskInfo task = findTask(taskId);
++        for (int i = 0; i < mCards.size(); ++i) {
++            HostCard card = mCards.valueAt(i);
++            if (task != null && card.pendingTask == taskId) {
++                if (card.id != task.displayAreaFeatureId) return;
++                card.pendingTask = -1;
++            }
++        }
+         WindowContainerToken own = task != null ? mAreas.get(task.displayAreaFeatureId) : null;
+         if (own != null && !isOtherAppsWindow(task)) {
++            HostCard card = mCards.get(task.displayAreaFeatureId);
++            // A hidden task cannot get the focus. Hiding one reports a late front move too.
++            boolean reopen = card != null && card.hidden && (explicitLaunch
++                    || SystemClock.uptimeMillis() - card.hiddenAt > 500);
++            // Front-move events arrive late. Raising a task that lost focus since
++            // would fight the host's own activation, so only follow the focused one.
++            if (!reopen && !isFocused(taskId)) {
++                Log.i(TAG, "Task " + taskId + " no longer focused, not raising");
++                return;
++            }
+             // A task coming to front must draw. A hidden area draws nothing, so the HAL
+             // would never make the host window whose activation shows the area again.
+             WindowContainerTransaction wct = new WindowContainerTransaction();
+             wct.setHidden(own, false);
+             mOrganizer.applyTransaction(wct);
++            if (reopen) card.checkShown();
++            if (card != null) mFocusedCard = card.id;
++            if (card != null && (reopen || explicitLaunch || mImeArea != card.id)) {
++                Log.i(TAG, "Task " + taskId + " focused, raising card " + card.id);
++                updateCard(RAISE_CARD, card.id, card.rootId, null);
++            }
+             fitIme(task.displayAreaFeatureId);
+             return;
+         }
+@@ -95,24 +166,68 @@ final class WaydroidHostAreas {
+             }
+             return;
+         }
++        SurfaceControl leash = null;
+         try {
+-            DisplayAreaAppearedInfo info = mOrganizer.createTaskDisplayArea(DEFAULT_DISPLAY,
++            DisplayAreaOrganizer organizer = new DisplayAreaOrganizer(mCardHandler::post) {
++                @Override
++                public void onDisplayAreaInfoChanged(DisplayAreaInfo info) {
++                    synchronized (WaydroidHostAreas.this) {
++                        HostCard card = mCards.get(info.featureId);
++                        if (card != null) card.confirmBounds(
++                                info.configuration.windowConfiguration.getBounds());
++                    }
++                }
++            };
++            DisplayAreaAppearedInfo info = organizer.createTaskDisplayArea(DEFAULT_DISPLAY,
+                     FEATURE_ROOT, "WaydroidHostWindow" + mSerial++);
++            leash = info.getLeash();
++            int cardId = info.getDisplayAreaInfo().featureId;
+             WindowContainerToken area = info.getDisplayAreaInfo().token;
+-            mAreas.put(info.getDisplayAreaInfo().featureId, area);
+-            mOwners.put(info.getDisplayAreaInfo().featureId, packageOf(task));
++            String owner = packageOf(task);
++            mAreas.put(cardId, area);
++            mAreaOrganizers.put(cardId, organizer);
++            mOwners.put(cardId, owner);
++            String hostName = owner;
++            if (owner != null && !mHasHostEntry.test(owner) && mCards.get(mFocusedCard) != null
++                    && mHostNames.get(mFocusedCard) != null) {
++                hostName = mHostNames.get(mFocusedCard);
++                Log.i(TAG, owner + " has no host entry, showing area " + cardId + " as " + hostName);
++            }
++            mHostNames.put(cardId, hostName);
+             WindowContainerTransaction wct = new WindowContainerTransaction();
++            // The host window's shape is the orientation. Rotating the display for an
++            // app's request turns every card; letterbox the app in its window instead.
++            wct.setIgnoreOrientationRequest(area, true);
++            // Hiding an area marks its tasks, and a task keeps that when it moves.
++            wct.setHidden(task.token, false);
+             wct.reparent(task.token, area, true /* onTop */);
+-            mOrganizer.applyTransaction(wct);
++            if (owner != null) {
++                HostCard card = new HostCard(cardId, leash);
++                if (updateCard(REGISTER_CARD, cardId, card.rootId, card)) {
++                    mCards.put(cardId, card);
++                    leash = null; // Held through the last resize.
++                    card.move(taskId, wct);
++                    // The host does not focus a window it did not launch, such as a
++                    // task an app starts in another package.
++                    if (isFocused(taskId)) {
++                        mFocusedCard = cardId;
++                        updateCard(RAISE_CARD, cardId, card.rootId, null);
++                    }
++                    mCardHandler.post(this::updateOrientations);
++                }
++            }
++            if (mCards.get(cardId) == null) mOrganizer.applyTransaction(wct);
+             Log.i(TAG, "Task " + taskId + " -> area " + info.getDisplayAreaInfo().featureId);
+             Rect size = mSizes.get(taskId);
+-            if (size != null) {
++            if (size != null && mCards.get(cardId) == null) {
+                 resize(area, size);
+                 mAreaSizes.put(info.getDisplayAreaInfo().featureId, size);
+             }
+             fitIme(info.getDisplayAreaInfo().featureId);
+         } catch (RuntimeException e) {
+             Log.w(TAG, "Could not give task " + taskId + " an area: " + e);
++        } finally {
++            if (leash != null) leash.release();
+         }
+     }
+ 
+@@ -120,8 +235,9 @@ final class WaydroidHostAreas {
+     private boolean isOtherAppsWindow(RunningTaskInfo task) {
+         String owner = mOwners.get(task.displayAreaFeatureId);
+         String pkg = packageOf(task);
++        // A package the host cannot show on its own stays in the window it came from.
+         return owner != null && pkg != null && !owner.equals(pkg)
+-                && !task.isTopActivityTransparent;
++                && !task.isTopActivityTransparent && mHasHostEntry.test(pkg);
+     }
+ 
+     private static String packageOf(RunningTaskInfo task) {
+@@ -158,6 +274,7 @@ final class WaydroidHostAreas {
+         if (area == null) {
+             return false;
+         }
++        if (mCards.get(task.displayAreaFeatureId) != null) return true;
+         resize(area, bounds);
+         Log.i(TAG, "Area " + task.displayAreaFeatureId + " of task " + taskId + " sized "
+                 + (bounds.isEmpty() ? "to the display" : width + "x" + height));
+@@ -203,11 +320,27 @@ final class WaydroidHostAreas {
+         mImeBounds.set(bounds);
+         WindowContainerTransaction wct = new WindowContainerTransaction();
+         wct.setBounds(mIme, bounds);
++        // Otherwise it follows the display, and a small window gets the tablet keyboard.
++        wct.setSmallestScreenWidthDp(mIme, smallestWidthDp(bounds));
+         mImeOrganizer.applyTransaction(wct);
+         Log.i(TAG, "IME container fitted to "
+                 + (bounds.isEmpty() ? "the display" : "area " + areaId + " " + bounds));
+     }
+ 
++    private static int smallestWidthDp(Rect bounds) {
++        int density = 0;
++        try {
++            density = WindowManagerGlobal.getWindowManagerService()
++                    .getBaseDisplayDensity(DEFAULT_DISPLAY);
++        } catch (RemoteException e) {
++            Log.w(TAG, "Could not get the density", e);
++        }
++        if (bounds.isEmpty() || density <= 0) {
++            return Configuration.SMALLEST_SCREEN_WIDTH_DP_UNDEFINED;
++        }
++        return Math.min(bounds.width(), bounds.height()) * DisplayMetrics.DENSITY_DEFAULT / density;
++    }
++
+     private void resize(WindowContainerToken area, Rect bounds) {
+         WindowContainerTransaction wct = new WindowContainerTransaction();
+         wct.setBounds(area, bounds);
+@@ -216,10 +349,63 @@ final class WaydroidHostAreas {
+         mOrganizer.startNewTransition(TRANSIT_CHANGE, wct);
+     }
+ 
++    // Task id -> activity -> the orientation it asked for at runtime.
++    private final SparseArray<ArrayMap<ComponentName, Integer>> mRequested = new SparseArray<>();
++
++    synchronized void onOrientationRequested(int taskId, int orientation) {
++        List<RunningTaskInfo> tasks = getTasks();
++        if (tasks == null) return;
++        for (RunningTaskInfo task : tasks) {
++            if (task.taskId != taskId || task.topActivity == null) continue;
++            if (mRequested.get(taskId) == null) mRequested.put(taskId, new ArrayMap<>());
++            mRequested.get(taskId).put(task.topActivity, orientation);
++        }
++        updateOrientations(tasks);
++    }
++
++    synchronized void updateOrientations() {
++        if (mCards.size() != 0) updateOrientations(getTasks());
++    }
++
++    /** Tells the host which way each window may turn, so that a phone does not turn away. */
++    private void updateOrientations(List<RunningTaskInfo> tasks) {
++        if (tasks == null) return;
++        ArraySet<Integer> seen = new ArraySet<>();
++        for (RunningTaskInfo task : tasks) {
++            HostCard card = mCards.get(task.displayAreaFeatureId);
++            // The first task is the top one. A dialog leaves the choice to what it covers.
++            if (card == null || !seen.add(card.id) || task.topActivityInfo == null
++                    || task.isTopActivityTransparent) {
++                continue;
++            }
++            ArrayMap<ComponentName, Integer> requested = mRequested.get(task.taskId);
++            Integer orientation = requested != null ? requested.get(task.topActivity) : null;
++            if (orientation == null) orientation = task.topActivityInfo.screenOrientation;
++            if (orientation == ActivityInfo.SCREEN_ORIENTATION_BEHIND) continue;
++            int mask = orientationMask(orientation, mAreaSizes.get(card.id));
++            if (mask == card.orientations) continue;
++            if (updateCard(SET_CARD_ORIENTATIONS, card.id, card.rootId, null, mask)) {
++                card.orientations = mask;
++            }
++        }
++    }
++
++    /** Bits of mir_shell: portrait, landscape and both upside down. 0 is any. */
++    private static int orientationMask(int orientation, Rect size) {
++        if (orientation == ActivityInfo.SCREEN_ORIENTATION_LOCKED && size != null) {
++            return size.width() > size.height() ? 2 | 8 : 1;
++        }
++        if (orientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) return 1;
++        if (orientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT) return 4;
++        if (orientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE) return 8;
++        if (ActivityInfo.isFixedOrientationPortrait(orientation)) return 1 | 4;
++        return ActivityInfo.isFixedOrientationLandscape(orientation) ? 2 | 8 : 0;
++    }
++
+     /** Deletes areas whose last task is gone. */
+     synchronized void prune() {
+         List<RunningTaskInfo> tasks = getTasks();
+-        if (tasks.isEmpty() || tasks.size() >= MAX_TASKS) {
++        if (tasks == null || tasks.size() >= MAX_TASKS) {
+             return; // a failed or truncated list would delete live areas
+         }
+         ArraySet<Integer> used = new ArraySet<>();
+@@ -228,32 +414,52 @@ final class WaydroidHostAreas {
+             used.add(t.displayAreaFeatureId);
+             live.add(t.taskId);
+         }
++        for (int i = mRequested.size() - 1; i >= 0; i--) {
++            if (!live.contains(mRequested.keyAt(i))) mRequested.removeAt(i);
++        }
+         for (int i = mSizes.size() - 1; i >= 0; i--) {
+             if (!live.contains(mSizes.keyAt(i))) {
+                 mSizes.removeAt(i);
+             }
+         }
+         for (int i = mAreas.size() - 1; i >= 0; i--) {
++            HostCard card = mCards.get(mAreas.keyAt(i));
++            if (card != null && live.contains(card.pendingTask)) {
++                if (!used.contains(card.id)) continue;
++                card.pendingTask = -1;
++            }
+             if (!used.contains(mAreas.keyAt(i))) {
+-                delete(i);
++                delete(i, "no tasks left");
+             }
+         }
+     }
+ 
+     /** Deletes every area; WM moves their tasks back into the default area. */
+-    synchronized void releaseAll() {
++    synchronized void releaseAll(String reason) {
+         for (int i = mAreas.size() - 1; i >= 0; i--) {
+-            delete(i);
++            delete(i, reason);
+         }
+     }
+ 
+-    private void delete(int index) {
++    private void delete(int index, String reason) {
++        int cardId = mAreas.keyAt(index);
++        Log.i(TAG, "Area " + cardId + " (" + mOwners.get(cardId) + ") deleted: " + reason);
+         try {
+-            mOrganizer.deleteTaskDisplayArea(mAreas.valueAt(index));
++            mAreaOrganizers.get(cardId).deleteTaskDisplayArea(mAreas.valueAt(index));
+         } catch (RuntimeException e) {
+             Log.w(TAG, "Could not delete area " + mAreas.keyAt(index) + ": " + e);
+         }
+-        mOwners.remove(mAreas.keyAt(index));
++        HostCard card = mCards.get(cardId);
++        if (card != null) {
++            mCards.remove(cardId);
++            mCardHandler.removeCallbacks(card.configure);
++            mCardHandler.removeCallbacks(card.applyShow);
++            updateCard(UNREGISTER_CARD, cardId, card.rootId, null);
++            card.leash.release();
++        }
++        mAreaOrganizers.remove(cardId);
++        mOwners.remove(cardId);
++        mHostNames.remove(mAreas.keyAt(index));
+         mAreaSizes.remove(mAreas.keyAt(index));
+         if (mAreas.keyAt(index) == mImeArea) {
+             fitIme(-1);
+@@ -261,6 +467,306 @@ final class WaydroidHostAreas {
+         mAreas.removeAt(index);
+     }
+ 
++    void setFullUi(boolean fullUi) {
++        updateCard(SET_FULL_UI, fullUi ? 1 : 0, 0, null);
++    }
++
++    // The SurfaceFlinger that refused host cards: the stock one, with the HWC.
++    private IBinder mNoCards;
++    private volatile IBinder mCardService;
++
++    boolean usesHostCards() {
++        IBinder service = mCardService;
++        return service != null && service.isBinderAlive();
++    }
++
++    private boolean updateCard(int code, int cardId, int root, HostCard binding) {
++        return updateCard(code, cardId, root, binding, 0);
++    }
++
++    private boolean updateCard(int code, int cardId, int root, HostCard binding, int mask) {
++        long identity = Binder.clearCallingIdentity();
++        Parcel data = Parcel.obtain();
++        Parcel reply = Parcel.obtain();
++        IBinder compositor = null;
++        try {
++            compositor = ServiceManager.checkService("SurfaceFlinger");
++            if (compositor == null || compositor == mNoCards) return false;
++            data.writeInterfaceToken(CARD_INTERFACE);
++            data.writeInt(cardId);
++            if (code != SET_FULL_UI) data.writeInt(root);
++            if (binding != null) {
++                data.writeString(mHostNames.get(cardId));
++                data.writeStrongBinder(binding);
++            }
++            if (code == SET_CARD_ORIENTATIONS) data.writeInt(mask);
++            if (compositor.transact(code, data, reply, 0)) {
++                mCardService = compositor;
++                return true;
++            }
++            if (code == SET_CARD_ORIENTATIONS) return false;
++            mNoCards = compositor;
++            Log.i(TAG, "SurfaceFlinger has no host cards");
++        } catch (SecurityException e) {
++            // Stock SurfaceFlinger checks the interface of codes it does not know.
++            mNoCards = compositor;
++            Log.i(TAG, "SurfaceFlinger has no host cards");
++        } catch (RemoteException | RuntimeException e) {
++            Log.w(TAG, "Could not update host card " + cardId, e);
++        } finally {
++            reply.recycle();
++            data.recycle();
++            Binder.restoreCallingIdentity(identity);
++        }
++        return false;
++    }
++
++    private final class HostCard extends Binder {
++        final int id;
++        final SurfaceControl leash;
++        final int rootId;
++        int pendingTask = -1;
++        boolean hidden;
++        long hiddenAt;
++        int orientations;
++        final Rect requested = new Rect();
++        boolean requestedTurned;
++        final Runnable configure = this::resize;
++        final Runnable applyShow = this::applyShown;
++
++        HostCard(int id, SurfaceControl leash) {
++            this.id = id;
++            this.leash = leash;
++            rootId = leash.getLayerId();
++        }
++
++        void move(int taskId, WindowContainerTransaction wct) {
++            // A plain reparent races the launch leash. A queued Shell transition
++            // can be discarded during display changes. Sync the move through BLAST.
++            pendingTask = taskId;
++            mOrganizer.applySyncTransaction(wct, new WindowContainerTransactionCallback() {
++                @Override
++                public void onTransactionReady(int syncId, SurfaceControl.Transaction t) {
++                    try (t) {
++                        t.apply();
++                    }
++                    mCardHandler.post(() -> {
++                        synchronized (WaydroidHostAreas.this) {
++                            if (mCards.get(id) != HostCard.this) return;
++                            pendingTask = -1;
++                            prune();
++                        }
++                    });
++                }
++            });
++        }
++
++        @Override
++        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
++                throws RemoteException {
++            if (code < CARD_RESIZE || code > CARD_SHOW) {
++                return super.onTransact(code, data, reply, flags);
++            }
++            if (Binder.getCallingUid() != android.os.Process.SYSTEM_UID) return false;
++            data.enforceInterface(CARD_INTERFACE);
++            if (data.readInt() != id) return false;
++            int width = data.readInt();
++            int height = data.readInt();
++            boolean turned = data.readInt() != 0;
++            data.enforceNoDataAvail();
++            mCardHandler.post(() -> {
++                synchronized (WaydroidHostAreas.this) {
++                    if (mCards.get(id) != this) return;
++                    if (code == CARD_RESIZE) requestedTurned = turned;
++                    try {
++                        handleEvent(code, width, height);
++                    } catch (RemoteException | RuntimeException e) {
++                        Log.w(TAG, "Could not apply host event for card " + id, e);
++                    }
++                }
++            });
++            return true;
++        }
++
++        private void handleEvent(int code, int width, int height) throws RemoteException {
++            if (code == CARD_RESIZE) {
++                if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return;
++                pendingTask = -1;
++                requested.set(0, 0, width, height);
++                mCardHandler.removeCallbacks(configure);
++                Rect current = mAreaSizes.get(id);
++                if (current != null && id != mFocusedCard && isTurn(current, requested)) {
++                    // WM runs one transition at a time. Let the app in front go first.
++                    mCardHandler.removeCallbacks(mTurnOthers);
++                    mCardHandler.postDelayed(mTurnOthers, 300);
++                    return;
++                }
++                mCardHandler.postDelayed(configure, current == null ? 350
++                        : isTurn(current, requested) ? 0 : 100);
++                return;
++            }
++            if (code == CARD_HIDE || code == CARD_SHOW) {
++                boolean waiting = mCardHandler.hasCallbacks(applyShow);
++                mCardHandler.removeCallbacks(applyShow);
++                hidden = code == CARD_HIDE;
++                if (hidden && waiting) return;
++                // A turn uncovers every window for a moment. Showing the other apps then
++                // delays the one in front, and can make WM drop its new size.
++                if (!hidden && id != mFocusedCard) mCardHandler.postDelayed(applyShow, 400);
++                else applyHidden();
++                return;
++            }
++            List<RunningTaskInfo> tasks = getTasks();
++            if (tasks == null) return;
++            for (RunningTaskInfo task : tasks) {
++                if (task.displayAreaFeatureId != id || task.displayId != DEFAULT_DISPLAY) continue;
++                if (code == CARD_ACTIVATE) {
++                    Log.i(TAG, "Host activated card " + id + ", focusing task " + task.taskId);
++                    mFocusedCard = id;
++                    if (mCardHandler.hasCallbacks(applyShow)) {
++                        mCardHandler.removeCallbacks(applyShow);
++                        applyHidden();
++                    }
++                    if (!requested.isEmpty() && mAreaSizes.get(id) != null) resize();
++                    ActivityTaskManager.getService().setFocusedTask(task.taskId);
++                    fitIme(id);
++                    return;
++                }
++                Log.i(TAG, "Host closed card " + id + ", removing task " + task.taskId);
++                ActivityTaskManager.getService().removeTask(task.taskId);
++            }
++            prune();
++        }
++
++        /** Whether the host turned the screen, rather than the user dragging an edge. */
++        private static boolean isTurn(Rect from, Rect to) {
++            return (from.width() > from.height()) != (to.width() > to.height())
++                    && Math.abs(from.width() - to.width()) > from.width() / 4
++                    && Math.abs(from.height() - to.height()) > from.height() / 4;
++        }
++
++        private void applyHidden() {
++            hiddenAt = SystemClock.uptimeMillis();
++            WindowContainerTransaction wct = new WindowContainerTransaction();
++            wct.setHidden(mAreas.get(id), hidden);
++            mOrganizer.applyTransaction(wct);
++        }
++
++        private void applyShown() {
++            synchronized (WaydroidHostAreas.this) {
++                if (mCards.get(id) == this && !hidden) applyHidden();
++            }
++        }
++
++        /** Hides the area again if the host did not raise its window. */
++        private void checkShown() {
++            hiddenAt = SystemClock.uptimeMillis();
++            mCardHandler.postDelayed(() -> {
++                synchronized (WaydroidHostAreas.this) {
++                    if (mCards.get(id) == this && hidden) applyHidden();
++                }
++            }, 3000);
++        }
++
++        private SurfaceControl.Transaction boundsTransaction(Rect bounds) {
++            return new SurfaceControl.Transaction().setMetadata(leash, CARD_BOUNDS,
++                    (bounds.width() << 16) | bounds.height());
++        }
++
++        private void confirmBounds(Rect bounds) {
++            if (!bounds.equals(requested) || bounds.isEmpty()) return;
++            // An activity may be replaced before its next-draw transaction runs.
++            try (SurfaceControl.Transaction t = boundsTransaction(bounds)) {
++                t.apply();
++            }
++        }
++
++        /** Applies a size again that WM dropped because the display was changing. */
++        private void checkSize(Rect bounds) {
++            synchronized (WaydroidHostAreas.this) {
++                if (mCards.get(id) != this || !bounds.equals(mAreaSizes.get(id))) return;
++                List<RunningTaskInfo> tasks = getTasks();
++                if (tasks == null) return;
++                for (RunningTaskInfo task : tasks) {
++                    if (task.displayAreaFeatureId != id || task.displayId != DEFAULT_DISPLAY) continue;
++                    if (task.configuration.windowConfiguration.getBounds().equals(bounds)) return;
++                    Log.i(TAG, "Area " + id + " missed its size, applying " + bounds);
++                    WindowContainerTransaction wct = new WindowContainerTransaction();
++                    wct.setBoundsChangeTransaction(task.token,
++                            boundsTransaction(bounds).setCrop(leash, bounds));
++                    setAreaBounds(wct, bounds);
++                    mOrganizer.applyTransaction(wct);
++                    return;
++                }
++            }
++        }
++
++        private boolean addSize(WindowContainerTransaction wct, List<RunningTaskInfo> tasks) {
++            for (RunningTaskInfo task : tasks) {
++                if (task.displayAreaFeatureId != id || task.displayId != DEFAULT_DISPLAY) continue;
++                Rect bounds = new Rect(requested);
++                // Shell can clear the crop when the transition finishes.
++                wct.setBoundsChangeTransaction(task.token,
++                        boundsTransaction(bounds).setCrop(leash, bounds));
++                setAreaBounds(wct, bounds);
++                return true;
++            }
++            return false;
++        }
++
++        private void setAreaBounds(WindowContainerTransaction wct, Rect bounds) {
++            WindowContainerToken area = mAreas.get(id);
++            wct.setBounds(area, bounds);
++            // WM replaces the 90 with what the sensor says.
++            wct.getChanges().get(area.asBinder()).getConfiguration().windowConfiguration
++                    .setDisplayRotation(requestedTurned ? ROTATION_90 : ROTATION_0);
++        }
++
++        private void resize() {
++            resizeCards(List.of(this));
++        }
++    }
++
++    private final Runnable mTurnOthers = () -> {
++        synchronized (this) {
++            List<HostCard> cards = new ArrayList<>();
++            for (int i = 0; i < mCards.size(); i++) cards.add(mCards.valueAt(i));
++            resizeCards(cards);
++        }
++    };
++
++    /** Gives cards the size that the host asked for, in one transition. */
++    private void resizeCards(List<HostCard> cards) {
++        synchronized (this) {
++            List<HostCard> changed = new ArrayList<>();
++            for (HostCard card : cards) {
++                if (mCards.get(card.id) == card && !card.requested.isEmpty()
++                        && !card.requested.equals(mAreaSizes.get(card.id))) {
++                    changed.add(card);
++                }
++            }
++            if (changed.isEmpty()) return;
++            List<RunningTaskInfo> tasks = getTasks();
++            if (tasks == null) return;
++            WindowContainerTransaction wct = new WindowContainerTransaction();
++            changed.removeIf(card -> !card.addSize(wct, tasks));
++            if (changed.isEmpty()) return;
++            try {
++                mOrganizer.startNewTransition(TRANSIT_CHANGE, wct);
++            } catch (RuntimeException e) {
++                Log.w(TAG, "Could not resize host cards", e);
++                return;
++            }
++            for (HostCard card : changed) {
++                Rect bounds = new Rect(card.requested);
++                mCardHandler.postDelayed(() -> card.checkSize(bounds),
++                        card.id == mFocusedCard ? 400 : 1500);
++                mAreaSizes.put(card.id, bounds);
++                if (card.id == mImeArea) fitIme(card.id);
++            }
++        }
++    }
++
+     private static List<RunningTaskInfo> getTasks() {
+         try {
+             return ActivityTaskManager.getService().getTasks(MAX_TASKS,
+@@ -268,12 +774,29 @@ final class WaydroidHostAreas {
+                     android.view.Display.INVALID_DISPLAY);
+         } catch (Exception e) {
+             Log.w(TAG, "getTasks failed: " + e);
+-            return List.of();
++            return null;
++        }
++    }
++
++    private static boolean isFocused(int taskId) {
++        try {
++            ActivityTaskManager.RootTaskInfo focused =
++                    ActivityTaskManager.getService().getFocusedRootTaskInfo();
++            if (focused == null) return false;
++            if (focused.taskId == taskId) return true;
++            for (int id : focused.childTaskIds) {
++                if (id == taskId) return true;
++            }
++            return false;
++        } catch (RemoteException e) {
++            return true;
+         }
+     }
+ 
+     private static RunningTaskInfo findTask(int taskId) {
+-        for (RunningTaskInfo t : getTasks()) {
++        List<RunningTaskInfo> tasks = getTasks();
++        if (tasks == null) return null;
++        for (RunningTaskInfo t : tasks) {
+             if (t.taskId == taskId) {
+                 return t;
+             }

@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Wed, 16 Dec 2026 07:13:05 +0200
+Subject: [PATCH] WayDroidService: keep a boot-time launch in front of home
+
+An app launched while Android still boots was buried by the home screen
+Android starts afterwards, and the host has no window for home. Front the
+app again when home takes focus, until the real home has been seen.
+
+Change-Id: Ie77ff9b688653d0dbac33a7da99dca531d7ffba1
+---
+ .../platform/internal/WayDroidService.java    | 51 ++++++++++++++++++-
+ 1 file changed, 49 insertions(+), 2 deletions(-)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+index be2f0e14fa..6d5760fe81 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+@@ -16,6 +16,7 @@
+ 
+ package org.lineageos.platform.internal;
+ 
++import android.app.WindowConfiguration;
+ import android.app.ActivityTaskManager;
+ import android.app.Notification;
+ import android.app.NotificationChannel;
+@@ -368,6 +369,44 @@ public class WayDroidService extends LineageSystemService {
+         return component != null && packageName.equals(component.getPackageName());
+     }
+ 
++    /* A launch made while Android still boots is followed by its own start of
++     * the home screen, which buries it; the host has no window for home. */
++    private volatile boolean mRealHomeSeen;
++    private final long mCreatedAt = SystemClock.uptimeMillis();
++    private volatile String mBootLaunch;
++    private volatile long mBootLaunchUntil;
++    private static final long BOOT_LAUNCH_GUARD_MS = 60_000;
++
++    private void refrontBootLaunch(int focusedTaskId) {
++        String pkg = mBootLaunch;
++        if (pkg == null)
++            return;
++        if (SystemClock.uptimeMillis() > mBootLaunchUntil) {
++            mBootLaunch = null;
++            return;
++        }
++        try {
++            for (android.app.ActivityManager.RunningTaskInfo t :
++                    ActivityTaskManager.getService().getTasks(MAX_SNAPSHOT_TASKS,
++                            false, false, android.view.Display.INVALID_DISPLAY)) {
++                if (t.taskId != focusedTaskId
++                        || t.getActivityType() != WindowConfiguration.ACTIVITY_TYPE_HOME)
++                    continue;
++                /* FallbackHome stands in until the user unlocks; the real one
++                 * comes last, and home is wanted from then on. */
++                if (!packageMatches(t.baseActivity, "com.android.settings")) {
++                    mRealHomeSeen = true;
++                    mBootLaunch = null;
++                }
++                Log.i(TAG, "home took focus from boot-time launch of " + pkg);
++                frontOrLaunch(pkg, "waydroid:bootLaunch");
++                return;
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "refrontBootLaunch failed: " + e);
++        }
++    }
++
+     /* Front the app's existing task, or start its launcher activity if it has
+      * none. Fronting rather than restarting keeps the task's back stack, which
+      * is what tapping a host icon for a running app should do. */
+@@ -375,6 +414,11 @@ public class WayDroidService extends LineageSystemService {
+         if (mPm == null || mContext == null)
+             return false;
+ 
++        if (!mRealHomeSeen && SystemClock.uptimeMillis() - mCreatedAt < 2 * BOOT_LAUNCH_GUARD_MS) {
++            mBootLaunch = packageName;
++            mBootLaunchUntil = SystemClock.uptimeMillis() + BOOT_LAUNCH_GUARD_MS;
++        }
++
+         Intent launchIntent = getAppLaunchIntent(packageName);
+         if (launchIntent == null) {
+             Log.w(TAG, "no launchable activity for " + packageName);
+@@ -757,8 +801,11 @@ public class WayDroidService extends LineageSystemService {
+ 
+                 @Override
+                 public void onTaskFocusChanged(int taskId, boolean focused) {
+-                    BackgroundThread.getHandler().post(
+-                            () -> pushTaskFocusChanged(taskId, focused));
++                    BackgroundThread.getHandler().post(() -> {
++                        pushTaskFocusChanged(taskId, focused);
++                        if (focused)
++                            refrontBootLaunch(taskId);
++                    });
+                 }
+             });
+         } catch (RemoteException e) {

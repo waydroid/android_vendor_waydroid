@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Wed, 16 Dec 2026 07:13:10 +0200
+Subject: [PATCH] surfaceflinger: stream only a card's area
+
+A host window smaller than the display got a display-sized frame. Track
+the bounds of the windows in each card and capture just that area, which
+starts at the origin like the host window.
+
+Change-Id: I1c29d1d8463096e621b2eef31bb4c34e18fb775f
+---
+ .../surfaceflinger/WaydroidTaskStreams.cpp    | 28 +++++++++++++++++--
+ services/surfaceflinger/WaydroidTaskStreams.h |  2 ++
+ 2 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/services/surfaceflinger/WaydroidTaskStreams.cpp b/services/surfaceflinger/WaydroidTaskStreams.cpp
+index ab835d46b1..3d413b28bd 100644
+--- a/services/surfaceflinger/WaydroidTaskStreams.cpp
++++ b/services/surfaceflinger/WaydroidTaskStreams.cpp
+@@ -286,6 +286,15 @@ void WaydroidTaskStreams::onCompositionPresented(const frontend::LayerHierarchy&
+             const auto* s = mFlinger.mLayerSnapshotBuilder.getSnapshot(id);
+             if (!s) continue;
+             if (s->contentDirty || s->autoRefresh || s->sidebandStream) task.dirty = true;
++            // Task containers are unbounded here; the windows WM laid out in the
++            // card's area span it.
++            if (s->isVisible && s->buffer) {
++                const Rect r(s->transformedBounds);
++                Rect& b = task.bounds;
++                b = b.isEmpty() ? r
++                                : Rect(std::min(b.left, r.left), std::min(b.top, r.top),
++                                       std::max(b.right, r.right), std::max(b.bottom, r.bottom));
++            }
+             uint64_t h = 14695981039346656037ull;
+             auto mix = [&h](uint64_t v) {
+                 h ^= v;
+@@ -317,6 +326,10 @@ void WaydroidTaskStreams::onCompositionPresented(const frontend::LayerHierarchy&
+             }
+             task.contentSig += h;
+         }
++        for (const int32_t v : {task.bounds.left, task.bounds.top, task.bounds.right,
++                                task.bounds.bottom}) {
++            task.contentSig += static_cast<uint32_t>(v) * 2654435761u;
++        }
+     }
+ 
+     {
+@@ -526,6 +539,16 @@ bool WaydroidTaskStreams::renderTask(const TaskCapture& task, TaskStream& stream
+             return false;
+         }
+     }
++    // Only the card's area: a host window smaller than the display gets a
++    // buffer its own size. Areas start at the origin, as host windows do.
++    if (!task.bounds.isEmpty()) {
++        Rect crop;
++        if (args.sourceCrop.intersect(task.bounds, &crop) && crop != args.sourceCrop &&
++            crop.left == args.sourceCrop.left && crop.top == args.sourceCrop.top) {
++            args.sourceCrop = crop;
++            args.size = ui::Size(crop.getWidth(), crop.getHeight());
++        }
++    }
+     if (args.layers.empty()) {
+         stream.emptyFrames++;
+         // A stream that has posted before may be empty only transiently
+@@ -589,8 +612,9 @@ bool WaydroidTaskStreams::renderTask(const TaskCapture& task, TaskStream& stream
+                                                      renderengine::impl::ExternalTexture::Usage::
+                                                              WRITEABLE);
+         stream.slots[slot].release = nullptr;
+-        ALOGI("task %d: allocated %dx%d stream buffer (slot %u)", task.taskId,
+-              args.size.getWidth(), args.size.getHeight(), slot);
++        ALOGI("task %d: allocated %dx%d stream buffer (slot %u, card bounds %d,%d %dx%d)",
++              task.taskId, args.size.getWidth(), args.size.getHeight(), slot, task.bounds.left,
++              task.bounds.top, task.bounds.getWidth(), task.bounds.getHeight());
+     }
+ 
+     // Composed: render the task into a slot.
+diff --git a/services/surfaceflinger/WaydroidTaskStreams.h b/services/surfaceflinger/WaydroidTaskStreams.h
+index d515e15aa9..c6549bd463 100644
+--- a/services/surfaceflinger/WaydroidTaskStreams.h
++++ b/services/surfaceflinger/WaydroidTaskStreams.h
+@@ -69,6 +69,8 @@ private:
+         std::vector<uint32_t> members;
+         // WM: a transition is moving the card root.
+         bool settling = false;
++        // Layer-stack rect its windows cover; empty captures the display.
++        Rect bounds = Rect::EMPTY_RECT;
+         // Everything a capture of the task would show; dirty forces a capture.
+         uint64_t contentSig = 0;
+         bool dirty = false;

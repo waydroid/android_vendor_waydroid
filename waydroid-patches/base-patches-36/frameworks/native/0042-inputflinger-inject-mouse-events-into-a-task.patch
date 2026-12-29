@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Tue, 22 Dec 2026 15:13:02 +0200
+Subject: [PATCH] inputflinger: inject mouse events into a task
+
+Hover, buttons, drags and wheel share one private call, so apps in
+their own host windows see a real mouse. It replaces the wheel-only call.
+
+Change-Id: I0481559dcbb079a8ca1d658f0fda93dc5aea2f0d
+---
+ services/inputflinger/InputManager.cpp | 41 ++++++++++++++++----------
+ 1 file changed, 26 insertions(+), 15 deletions(-)
+
+diff --git a/services/inputflinger/InputManager.cpp b/services/inputflinger/InputManager.cpp
+index bc31a53e08..6a0894b404 100644
+--- a/services/inputflinger/InputManager.cpp
++++ b/services/inputflinger/InputManager.cpp
+@@ -308,13 +308,13 @@ binder::Status InputManager::setFocusedWindow(const gui::FocusRequest& request)
+ // The caller resolves the task to its application token.
+ constexpr uint32_t kWaydroidInjectTaskTouch = 0x57440001;
+ constexpr uint32_t kWaydroidSetKeyTarget = 0x57440003;
+-constexpr uint32_t kWaydroidInjectTaskScroll = 0x57440004;
++constexpr uint32_t kWaydroidInjectTaskMouse = 0x57440004;
+ constexpr int32_t kMaxTaskTouchPointers = 16;
+ 
+ status_t InputManager::onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+                                   uint32_t flags) {
+     if (code != kWaydroidInjectTaskTouch && code != kWaydroidSetKeyTarget &&
+-        code != kWaydroidInjectTaskScroll) {
++        code != kWaydroidInjectTaskMouse) {
+         return BnInputFlinger::onTransact(code, data, reply, flags);
+     }
+     CHECK_INTERFACE(IInputFlinger, data, reply);
+@@ -331,30 +331,41 @@ status_t InputManager::onTransact(uint32_t code, const Parcel& data, Parcel* rep
+     }
+     if (code == kWaydroidInjectTaskTouch) return injectTaskTouch(data, reply);
+ 
++    // One mouse event: hover, drag, button or wheel.
+     sp<IBinder> token;
+-    float x, y, horizontal, vertical;
+-    if (data.readStrongBinder(&token) != OK || !token || data.readFloat(&x) != OK ||
+-        data.readFloat(&y) != OK || data.readFloat(&horizontal) != OK ||
+-        data.readFloat(&vertical) != OK || data.dataAvail() || !std::isfinite(x) ||
+-        !std::isfinite(y) || !std::isfinite(horizontal) || !std::isfinite(vertical)) {
+-        return BAD_VALUE;
++    int32_t action, actionButton, buttons, meta;
++    int64_t downTime;
++    std::array<float, 4> values; // x, y, horizontal and vertical scroll
++    status_t status = data.readStrongBinder(&token);
++    status = status ?: data.readInt32(&action);
++    status = status ?: data.readInt32(&actionButton);
++    status = status ?: data.readInt32(&buttons);
++    status = status ?: data.readInt32(&meta);
++    status = status ?: data.readInt64(&downTime);
++    for (float& value : values) {
++        status = status ?: data.readFloat(&value);
++        if (status != OK || !std::isfinite(value)) return BAD_VALUE;
+     }
++    if (!token || data.dataAvail()) return BAD_VALUE;
+ 
+     PointerProperties pointer{};
+     pointer.id = 0;
+     pointer.toolType = ToolType::MOUSE;
+     PointerCoords coords{};
+-    coords.setAxisValue(AMOTION_EVENT_AXIS_X, x);
+-    coords.setAxisValue(AMOTION_EVENT_AXIS_Y, y);
+-    coords.setAxisValue(AMOTION_EVENT_AXIS_HSCROLL, horizontal);
+-    coords.setAxisValue(AMOTION_EVENT_AXIS_VSCROLL, vertical);
++    coords.setAxisValue(AMOTION_EVENT_AXIS_X, values[0]);
++    coords.setAxisValue(AMOTION_EVENT_AXIS_Y, values[1]);
++    coords.setAxisValue(AMOTION_EVENT_AXIS_HSCROLL, values[2]);
++    coords.setAxisValue(AMOTION_EVENT_AXIS_VSCROLL, values[3]);
++    if (buttons) coords.setAxisValue(AMOTION_EVENT_AXIS_PRESSURE, 1.0f);
+     const nsecs_t now = systemTime(SYSTEM_TIME_MONOTONIC);
+     const IdGenerator ids(IdGenerator::Source::OTHER);
++    ftl::Flags<MotionFlag> motionFlags;
++    if (action == AMOTION_EVENT_ACTION_CANCEL) motionFlags |= MotionFlag::CANCELED;
+     MotionEvent event;
+     event.initialize(ids.nextId(), VIRTUAL_KEYBOARD_ID, AINPUT_SOURCE_MOUSE,
+-                     ui::LogicalDisplayId::DEFAULT, {}, AMOTION_EVENT_ACTION_SCROLL, 0, {}, 0, 0,
+-                     0, MotionClassification::NONE, ui::Transform{}, 1.0f, 1.0f, x, y,
+-                     ui::Transform{}, now, now, 1, &pointer, &coords);
++                     ui::LogicalDisplayId::DEFAULT, {}, action, actionButton, motionFlags, 0, meta,
++                     buttons, MotionClassification::NONE, ui::Transform{}, 1.0f, 1.0f, values[0],
++                     values[1], ui::Transform{}, downTime ?: now, now, 1, &pointer, &coords);
+     auto* dispatcher = static_cast<inputdispatcher::InputDispatcher*>(mDispatcher.get());
+     const auto result =
+             dispatcher->injectInputEventToApplication(&event, std::nullopt,

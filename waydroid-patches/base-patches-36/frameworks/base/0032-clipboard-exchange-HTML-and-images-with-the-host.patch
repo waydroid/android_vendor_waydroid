@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Tue, 22 Dec 2026 16:29:41 +0200
+Subject: [PATCH] clipboard: exchange HTML and images with the host
+
+The host clip can now hold an image URI, so drop the old grants when a
+new one arrives.
+
+Change-Id: Id3cd509228adcec70d0a537702232f5a2098aedb
+---
+ .../server/clipboard/ClipboardService.java    | 23 +++++++------------
+ 1 file changed, 8 insertions(+), 15 deletions(-)
+
+diff --git a/services/core/java/com/android/server/clipboard/ClipboardService.java b/services/core/java/com/android/server/clipboard/ClipboardService.java
+index 09f3c7dffe..b49b97b3d1 100644
+--- a/services/core/java/com/android/server/clipboard/ClipboardService.java
++++ b/services/core/java/com/android/server/clipboard/ClipboardService.java
+@@ -180,10 +180,6 @@ public class ClipboardService extends SystemService {
+     private final Handler mWorkerHandler;
+     private WaydroidClipboard mWaydroidClipboard;
+ 
+-    // Last host clipboard text synced in either direction.
+-    @GuardedBy("mLock")
+-    private String mLastHostClip;
+-
+     @GuardedBy("mLock")
+     // Maps (userId, deviceId) to Clipboard.
+     private final SparseArrayMap<Integer, Clipboard> mClipboards = new SparseArrayMap<>();
+@@ -959,13 +955,14 @@ public class ClipboardService extends SystemService {
+         if (mWaydroidClipboard == null || mWaydroidClipboard.getService() == null) {
+             return;
+         }
+-        String hostClip = mWaydroidClipboard.getClipboardData();
+-        if (TextUtils.isEmpty(hostClip) || hostClip.equals(mLastHostClip)) {
++        ClipData hostClip = mWaydroidClipboard.getClip();
++        if (hostClip == null) {
+             return;
+         }
+-        mLastHostClip = hostClip;
+-        clipboard.primaryClip = new ClipData("host clipboard", new String[]{"text/plain"},
+-                new ClipData.Item(hostClip));
++        // Each reader needs a new grant for an image.
++        revokeUris(clipboard);
++        clipboard.activePermissionOwners.clear();
++        clipboard.primaryClip = hostClip;
+         clipboard.primaryClipUid = android.os.Process.SYSTEM_UID;
+         clipboard.mPrimaryClipPackage = null;
+     }
+@@ -1104,13 +1101,9 @@ public class ClipboardService extends SystemService {
+             if (description != null) {
+                 description.setTimestamp(System.currentTimeMillis());
+             }
+-            // A clip without text (a URI or intent) has nothing to push to the host.
+             if (mWaydroidClipboard != null && clip.getItemCount() > 0) {
+-                CharSequence text = clip.getItemAt(0).getText();
+-                if (text != null) {
+-                    mLastHostClip = text.toString();
+-                    mWaydroidClipboard.sendClipboardData(mLastHostClip);
+-                }
++                mWaydroidClipboard.setLastText(clip.getItemAt(0).getText());
++                mWaydroidClipboard.sendClip(clip);
+             }
+         }
+         sendClipChangedBroadcast(clipboard);

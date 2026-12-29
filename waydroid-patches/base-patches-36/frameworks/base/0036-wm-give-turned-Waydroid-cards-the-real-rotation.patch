@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Sat, 26 Dec 2026 13:00:40 +0200
+Subject: [PATCH] wm: give turned Waydroid cards the real rotation
+
+The host turns a window by resizing it, so apps always saw rotation 0.
+Camera apps then took the phone for a tablet and turned their controls.
+Take the rotation from the orientation sensor while a card is turned.
+
+Change-Id: I1900783e7ab5a4b4108cf98ce3a178a0906b701e
+---
+ .../android/server/wm/DisplayRotation.java    |  3 +
+ .../android/server/wm/TaskDisplayArea.java    | 55 +++++++++++++++++++
+ .../server/wm/WindowOrganizerController.java  |  2 +
+ 3 files changed, 60 insertions(+)
+
+diff --git a/services/core/java/com/android/server/wm/DisplayRotation.java b/services/core/java/com/android/server/wm/DisplayRotation.java
+index 39177979d3..4214244f02 100644
+--- a/services/core/java/com/android/server/wm/DisplayRotation.java
++++ b/services/core/java/com/android/server/wm/DisplayRotation.java
+@@ -2093,6 +2093,9 @@ public class DisplayRotation {
+             // Send interaction power boost to improve redraw performance.
+             mService.mPowerManagerInternal.setPowerBoost(Boost.INTERACTION, 0);
+             dispatchProposedRotation(rotation);
++            synchronized (mService.mGlobalLock) {
++                mDisplayContent.forAllTaskDisplayAreas(TaskDisplayArea::updateHostRotation);
++            }
+             if (isRotationChoiceAllowed(rotation)) {
+                 mRotationChoiceShownToUserForConfirmation = rotation;
+                 final boolean isValid = isValidRotationChoice(rotation);
+diff --git a/services/core/java/com/android/server/wm/TaskDisplayArea.java b/services/core/java/com/android/server/wm/TaskDisplayArea.java
+index 9d005fc7bc..d4cc2f9b8f 100644
+--- a/services/core/java/com/android/server/wm/TaskDisplayArea.java
++++ b/services/core/java/com/android/server/wm/TaskDisplayArea.java
+@@ -23,6 +23,7 @@ import static android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM;
+ import static android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN;
+ import static android.app.WindowConfiguration.WINDOWING_MODE_MULTI_WINDOW;
+ import static android.app.WindowConfiguration.WINDOWING_MODE_PINNED;
++import static android.app.WindowConfiguration.ROTATION_UNDEFINED;
+ import static android.app.WindowConfiguration.WINDOWING_MODE_UNDEFINED;
+ import static android.content.Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT;
+ import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_BEHIND;
+@@ -47,6 +48,7 @@ import android.content.pm.ActivityInfo.ScreenOrientation;
+ import android.content.res.Configuration;
+ import android.os.UserHandle;
+ import android.util.Slog;
++import android.view.Surface;
+ import android.view.SurfaceControl;
+ import android.view.WindowManager;
+ 
+@@ -1858,4 +1860,57 @@ final class TaskDisplayArea extends DisplayArea<WindowContainer> {
+             rootTask.dump(pw, triplePrefix, dumpAll);
+         }
+     }
++
++    // Whether the host turned its screen away from the shape of the panel.
++    private boolean mHostTurned;
++
++    private boolean isHostWindow() {
++        return mCreatedByOrganizer && DisplayContent.waydroidTaskStreams();
++    }
++
++    /**
++     * The host turns a Waydroid window by resizing it, so the display stays at 0. Camera apps
++     * need the real rotation to place the picture: give the apps the one of the sensor.
++     */
++    void applyHostTurn(Configuration change, Configuration out) {
++        final int rotation = change.windowConfiguration.getDisplayRotation();
++        if (rotation == ROTATION_UNDEFINED || !isHostWindow()) return;
++        mHostTurned = rotation != Surface.ROTATION_0;
++        setHostRotation(out, getHostRotation());
++    }
++
++    private void setHostRotation(Configuration out, int rotation) {
++        out.windowConfiguration.setDisplayRotation(rotation);
++        // For camera previews, which the compositor keeps upright.
++        if (mSurfaceControl != null) {
++            getSyncTransaction().setFixedTransformHint(mSurfaceControl, rotation);
++        }
++    }
++
++    private int getHostRotation() {
++        final WindowOrientationListener listener =
++                mDisplayContent.getDisplayRotation().getOrientationListener();
++        final int sensor = listener != null ? listener.getProposedRotation() : -1;
++        return mHostTurned && (sensor == Surface.ROTATION_90 || sensor == Surface.ROTATION_270)
++                ? sensor : Surface.ROTATION_0;
++    }
++
++    /** Follows a flip between the two sides, which does not resize the window. */
++    void updateHostRotation() {
++        if (!mHostTurned || !isHostWindow()) return;
++        final int rotation = getHostRotation();
++        final Configuration c = new Configuration(getRequestedOverrideConfiguration());
++        if (rotation == Surface.ROTATION_0
++                || rotation == c.windowConfiguration.getDisplayRotation()) return;
++        setHostRotation(c, rotation);
++        onRequestedOverrideConfigurationChanged(c);
++        scheduleAnimation();
++        mRootWindowContainer.ensureActivitiesVisible();
++    }
++
++    @Override
++    int getRelativeDisplayRotation() {
++        // The host turned the picture already.
++        return isHostWindow() ? Surface.ROTATION_0 : super.getRelativeDisplayRotation();
++    }
+ }
+diff --git a/services/core/java/com/android/server/wm/WindowOrganizerController.java b/services/core/java/com/android/server/wm/WindowOrganizerController.java
+index c1d2908ba6..faf97a7aac 100644
+--- a/services/core/java/com/android/server/wm/WindowOrganizerController.java
++++ b/services/core/java/com/android/server/wm/WindowOrganizerController.java
+@@ -893,6 +893,8 @@ class WindowOrganizerController extends IWindowOrganizerController.Stub
+                         }
+                     }
+                 }
++                final TaskDisplayArea area = container.asTaskDisplayArea();
++                if (area != null) area.applyHostTurn(change.getConfiguration(), c);
+                 container.onRequestedOverrideConfigurationChanged(c);
+             }
+             effects |= TRANSACT_EFFECTS_CLIENT_CONFIG;

@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Tue, 22 Dec 2026 17:09:35 +0200
+Subject: [PATCH] wm: accept host drops and hand drags to the host
+
+A host drop is delivered like an accessibility drop, because it has no
+Android pointer. A global mouse drag is offered to the compositor, which
+cancels it here once the host takes over.
+
+Change-Id: If6f2642c3237afd777f826cd60163f4c68c232cc
+---
+ .../server/wm/ActivityTaskManagerService.java | 43 +++++++++++++
+ .../android/server/wm/DragDropController.java | 61 +++++++++++++++++++
+ 2 files changed, 104 insertions(+)
+
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+index d9a20dbbfd..a04e02bca3 100644
+--- a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
++++ b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+@@ -185,6 +185,7 @@ import android.app.compat.CompatChanges;
+ import android.app.sdksandbox.sandboxactivity.SdkSandboxActivityAuthority;
+ import android.app.usage.UsageStatsManagerInternal;
+ import android.content.ActivityNotFoundException;
++import android.content.ClipData;
+ import android.content.ComponentName;
+ import android.content.ContentResolver;
+ import android.content.Context;
+@@ -216,6 +217,7 @@ import android.os.Bundle;
+ import android.os.FactoryTest;
+ import android.os.Handler;
+ import android.os.IBinder;
++import android.os.ParcelFileDescriptor;
+ import android.os.IUserManager;
+ import android.os.LocaleList;
+ import android.os.Looper;
+@@ -332,6 +334,10 @@ import java.util.Objects;
+ import java.util.Set;
+ import java.util.function.Supplier;
+ 
++import id.waydro.waydroid.WaydroidClipboard;
++
++import libcore.io.IoUtils;
++
+ /**
+  * System service for managing activities and their containers (task, displays,... ).
+  */
+@@ -6277,6 +6283,9 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+         if (code == WAYDROID_GET_CARD_INPUT_TOKEN) {
+             return onWaydroidGetCardInputToken(data, reply);
+         }
++        if (code == WAYDROID_DROP_ON_APP || code == WAYDROID_CANCEL_DRAG) {
++            return onWaydroidDrag(code, data);
++        }
+         try {
+             return super.onTransact(code, data, reply, flags);
+         } catch (RuntimeException e) {
+@@ -6287,6 +6296,40 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+     // Waydroid task HAL: the token host input for a card goes to. Private code, no AIDL, so
+     // the HAL's hand-written proxy and every other transaction number stay as they are.
+     private static final int WAYDROID_GET_CARD_INPUT_TOKEN = 0x57440002;
++    // From waydroid-compositor: a host drop on an activity, and the host taking over our drag.
++    private static final int WAYDROID_DROP_ON_APP = 0x57440005;
++    private static final int WAYDROID_CANCEL_DRAG = 0x57440006;
++
++    private boolean onWaydroidDrag(int code, Parcel data) {
++        if (Binder.getCallingUid() != Process.SYSTEM_UID) {
++            throw new SecurityException("Host drags come from the compositor only");
++        }
++        data.enforceInterface(IActivityTaskManager.DESCRIPTOR);
++        if (code == WAYDROID_CANCEL_DRAG) {
++            mWindowManager.mDragDropController.cancelForHost();
++            return true;
++        }
++        final IBinder activity = data.readStrongBinder();
++        final float x = data.readFloat();
++        final float y = data.readFloat();
++        final int count = Math.min(data.readInt(), 4);
++        final ArrayList<String> types = new ArrayList<>();
++        final ArrayList<FileDescriptor> files = new ArrayList<>();
++        final ArrayList<ParcelFileDescriptor> owned = new ArrayList<>();
++        try {
++            for (int i = 0; i < count; i++) {
++                types.add(data.readString());
++                final ParcelFileDescriptor file = data.readFileDescriptor();
++                owned.add(file);
++                files.add(file.getFileDescriptor());
++            }
++            final ClipData clip = WaydroidClipboard.getInstance(mContext).readClip(types, files);
++            if (clip != null) mWindowManager.mDragDropController.dropFromHost(activity, x, y, clip);
++        } finally {
++            owned.forEach(IoUtils::closeQuietly);
++        }
++        return true;
++    }
+ 
+     private boolean onWaydroidGetCardInputToken(Parcel data, Parcel reply) {
+         final int uid = Binder.getCallingUid();
+diff --git a/services/core/java/com/android/server/wm/DragDropController.java b/services/core/java/com/android/server/wm/DragDropController.java
+index 3bf8a73e2f..8714d6f856 100644
+--- a/services/core/java/com/android/server/wm/DragDropController.java
++++ b/services/core/java/com/android/server/wm/DragDropController.java
+@@ -34,6 +34,7 @@ import android.os.Binder;
+ import android.os.Handler;
+ import android.os.HandlerExecutor;
+ import android.os.IBinder;
++import android.os.Process;
+ import android.os.Looper;
+ import android.os.Message;
+ import android.os.RemoteException;
+@@ -61,6 +62,8 @@ import java.util.concurrent.TimeUnit;
+ import java.util.concurrent.atomic.AtomicReference;
+ import java.util.function.Consumer;
+ 
++import id.waydro.waydroid.WaydroidClipboard;
++
+ /**
+  * Managing drag and drop operations initiated by View#startDragAndDrop.
+  */
+@@ -306,6 +309,10 @@ class DragDropController {
+                     Slog.i(TAG_WM, "<<< CLOSE TRANSACTION performDrag");
+                 }
+             }
++            if ((flags & View.DRAG_FLAG_GLOBAL) != 0
++                    && (touchSource & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
++                shareDragWithHost(data, (flags & View.DRAG_FLAG_GLOBAL_URI_READ) != 0);
++            }
+             return dragToken;    // success!
+         } finally {
+             mCallback.get().postPerformDrag();
+@@ -563,6 +570,60 @@ class DragDropController {
+             return;
+         }
+         mDragState = null;
++        if (mSharedWithHost) {
++            mSharedWithHost = false;
++            WaydroidClipboard.getInstance(mService.mContext).sendDrag(null);
++        }
++    }
++
++    private boolean mSharedWithHost;
++
++    // The host can only continue a drag that a mouse started.
++    private void shareDragWithHost(ClipData data, boolean withUris) {
++        if (data == null || data.getItemCount() == 0) return;
++        final ClipData.Item item = data.getItemAt(0);
++        synchronized (mService.mGlobalLock) {
++            if (!dragDropActiveLocked()) return;
++            mSharedWithHost = true;
++        }
++        WaydroidClipboard.getInstance(mService.mContext).sendDrag(withUris ? data
++                : new ClipData(data.getDescription(),
++                        new ClipData.Item(item.getText(), item.getHtmlText(), null, null)));
++    }
++
++    /** The host took the running drag over. */
++    void cancelForHost() {
++        synchronized (mService.mGlobalLock) {
++            if (mSharedWithHost && dragDropActiveLocked()) {
++                mDragState.cancelDragLocked(true /* skipAnimation */);
++            }
++        }
++    }
++
++    /** Delivers a drop from the host the way an accessibility drop is, without a pointer. */
++    void dropFromHost(IBinder activity, float x, float y, ClipData data) {
++        synchronized (mService.mGlobalLock) {
++            final ActivityRecord app = ActivityRecord.forTokenLocked(activity);
++            final WindowState target = app == null ? null : app.getWindow(w -> w.isVisible()
++                    && w.mInputChannelToken != null && w.canReceiveTouchInput()
++                    && w.getFrame().contains((int) x, (int) y));
++            if (target == null || dragDropActiveLocked()) {
++                Slog.w(TAG_WM, "No window for a host drop at " + x + "," + y);
++                return;
++            }
++            mDragState = new DragState(mService, this, new Binder(), null /* surface */,
++                    View.DRAG_FLAG_GLOBAL | View.DRAG_FLAG_GLOBAL_URI_READ
++                            | View.DRAG_FLAG_ACCESSIBILITY_ACTION, new Binder());
++            mDragState.mPid = Process.myPid();
++            mDragState.mUid = Process.SYSTEM_UID;
++            mDragState.mStartDragDisplayContent = target.getDisplayContent();
++            mDragState.mCurrentDisplayContent = target.getDisplayContent();
++            mDragState.mData = data;
++            mDragState.mCallingTaskIdToHide = -1;
++            mDragState.broadcastDragStartedLocked(x, y);
++            mDragState.reportDropWindowLock(target.mInputChannelToken,
++                    target.translateToWindowX(x), target.translateToWindowY(y));
++        }
+     }
+ 
+     void reportDropWindow(IBinder token, float x, float y) {

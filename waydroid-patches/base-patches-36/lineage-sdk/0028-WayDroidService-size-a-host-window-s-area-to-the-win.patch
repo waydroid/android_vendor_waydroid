@@ -1,0 +1,229 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Wed, 16 Dec 2026 07:13:05 +0200
+Subject: [PATCH] WayDroidService: size a host window's area to the window
+
+A host window's apps were laid out at the display size, whatever size the
+window had. setTaskSize, appended to IPlatform, sets the bounds of the
+window's task display area. It goes through a transition: Shell updates a
+task's crop only when one ends.
+
+The IME container gets the focused area's bounds too. Otherwise the
+keyboard sits at the display's bottom, outside a smaller window.
+
+Change-Id: I685ce87debe97eb8b8e5f003479da161235c67e5
+---
+ .../platform/internal/WayDroidService.java    |   5 +
+ .../platform/internal/WaydroidHostAreas.java  | 112 ++++++++++++++++++
+ .../java/lineageos/waydroid/IPlatform.aidl    |   4 +
+ 3 files changed, 121 insertions(+)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+index 160b272e95..5356308f1e 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+@@ -1443,6 +1443,11 @@ public class WayDroidService extends LineageSystemService {
+             return mHostAreas.setHidden(taskId, hidden);
+         }
+ 
++        @Override
++        public boolean setTaskSize(int taskId, int width, int height) {
++            return mHostAreas.setSize(taskId, width, height);
++        }
++
+         @Override
+         public void showFullUI() {
+             wakeUpDevice("waydroid:showFullUI");
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java b/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java
+index b21b085634..05a60c7d10 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/WaydroidHostAreas.java
+@@ -19,11 +19,14 @@ package org.lineageos.platform.internal;
+ import static android.app.WindowConfiguration.ACTIVITY_TYPE_STANDARD;
+ import static android.app.WindowConfiguration.WINDOWING_MODE_PINNED;
+ import static android.view.Display.DEFAULT_DISPLAY;
++import static android.view.WindowManager.TRANSIT_CHANGE;
+ import static android.window.DisplayAreaOrganizer.FEATURE_DEFAULT_TASK_CONTAINER;
++import static android.window.DisplayAreaOrganizer.FEATURE_IME;
+ import static android.window.DisplayAreaOrganizer.FEATURE_ROOT;
+ 
+ import android.app.ActivityManager.RunningTaskInfo;
+ import android.app.ActivityTaskManager;
++import android.graphics.Rect;
+ import android.util.ArraySet;
+ import android.util.Log;
+ import android.util.SparseArray;
+@@ -52,8 +55,21 @@ final class WaydroidHostAreas {
+     private final SparseArray<WindowContainerToken> mAreas = new SparseArray<>();
+     // Area feature id -> package of the task it was made for.
+     private final SparseArray<String> mOwners = new SparseArray<>();
++    // Task id -> its host window's area size. A task can lose its area, and the
++    // HAL sends a size only when the window changes, so a new area reuses it.
++    private final SparseArray<Rect> mSizes = new SparseArray<>();
++    // Area feature id -> its size; absent fills the display.
++    private final SparseArray<Rect> mAreaSizes = new SparseArray<>();
+     private int mSerial;
+ 
++    // The IME lays out in its container. Fitting the container to the focused area
++    // keeps the keyboard inside that area's window instead of at the display's bottom.
++    // Organized only for a moment, to get the container's token.
++    private final DisplayAreaOrganizer mImeOrganizer = new DisplayAreaOrganizer(Runnable::run);
++    private WindowContainerToken mIme;
++    private final Rect mImeBounds = new Rect();
++    private int mImeArea = -1;
++
+     /**
+      * Moves a standard app task out of the default area into an area of its own, or shows
+      * the area it is already in.
+@@ -67,12 +83,16 @@ final class WaydroidHostAreas {
+             WindowContainerTransaction wct = new WindowContainerTransaction();
+             wct.setHidden(own, false);
+             mOrganizer.applyTransaction(wct);
++            fitIme(task.displayAreaFeatureId);
+             return;
+         }
+         if (task == null || task.displayId != DEFAULT_DISPLAY
+                 || (own == null && task.displayAreaFeatureId != FEATURE_DEFAULT_TASK_CONTAINER)
+                 || task.getActivityType() != ACTIVITY_TYPE_STANDARD
+                 || task.getWindowingMode() == WINDOWING_MODE_PINNED) {
++            if (task != null && own == null && task.displayId == DEFAULT_DISPLAY) {
++                fitIme(-1);
++            }
+             return;
+         }
+         try {
+@@ -85,6 +105,12 @@ final class WaydroidHostAreas {
+             wct.reparent(task.token, area, true /* onTop */);
+             mOrganizer.applyTransaction(wct);
+             Log.i(TAG, "Task " + taskId + " -> area " + info.getDisplayAreaInfo().featureId);
++            Rect size = mSizes.get(taskId);
++            if (size != null) {
++                resize(area, size);
++                mAreaSizes.put(info.getDisplayAreaInfo().featureId, size);
++            }
++            fitIme(info.getDisplayAreaInfo().featureId);
+         } catch (RuntimeException e) {
+             Log.w(TAG, "Could not give task " + taskId + " an area: " + e);
+         }
+@@ -115,6 +141,81 @@ final class WaydroidHostAreas {
+         return true;
+     }
+ 
++    /**
++     * Sizes the area holding taskId to its host window, so its apps lay out at that size.
++     * Areas sit at the display's origin: the host keeps window positions to itself.
++     * An empty size fills the display. Returns false if the task has no area.
++     */
++    synchronized boolean setSize(int taskId, int width, int height) {
++        Rect bounds = width > 0 && height > 0 ? new Rect(0, 0, width, height) : new Rect();
++        if (bounds.isEmpty()) {
++            mSizes.remove(taskId);
++        } else {
++            mSizes.put(taskId, bounds);
++        }
++        RunningTaskInfo task = findTask(taskId);
++        WindowContainerToken area = task != null ? mAreas.get(task.displayAreaFeatureId) : null;
++        if (area == null) {
++            return false;
++        }
++        resize(area, bounds);
++        Log.i(TAG, "Area " + task.displayAreaFeatureId + " of task " + taskId + " sized "
++                + (bounds.isEmpty() ? "to the display" : width + "x" + height));
++        if (bounds.isEmpty()) {
++            mAreaSizes.remove(task.displayAreaFeatureId);
++        } else {
++            mAreaSizes.put(task.displayAreaFeatureId, bounds);
++        }
++        if (task.displayAreaFeatureId == mImeArea) {
++            fitIme(mImeArea);
++        }
++        return true;
++    }
++
++    /** Fits the IME container to an area, or to the display for -1 or an unsized area. */
++    private void fitIme(int areaId) {
++        mImeArea = areaId;
++        if (mIme == null) {
++            try {
++                for (DisplayAreaAppearedInfo info : mImeOrganizer.registerOrganizer(FEATURE_IME)) {
++                    info.getLeash().release();
++                    if (info.getDisplayAreaInfo().displayId == DEFAULT_DISPLAY) {
++                        mIme = info.getDisplayAreaInfo().token;
++                    }
++                }
++                // Only for the token: while organized, WM leaves layering the IME
++                // surface to us. Its bounds stay settable and survive unregistering.
++                mImeOrganizer.unregisterOrganizer();
++            } catch (RuntimeException e) {
++                Log.w(TAG, "Could not organize the IME container: " + e);
++            }
++            if (mIme == null) {
++                return;
++            }
++        }
++        Rect bounds = mAreaSizes.get(areaId);
++        if (bounds == null) {
++            bounds = new Rect();
++        }
++        if (bounds.equals(mImeBounds)) {
++            return;
++        }
++        mImeBounds.set(bounds);
++        WindowContainerTransaction wct = new WindowContainerTransaction();
++        wct.setBounds(mIme, bounds);
++        mImeOrganizer.applyTransaction(wct);
++        Log.i(TAG, "IME container fitted to "
++                + (bounds.isEmpty() ? "the display" : "area " + areaId + " " + bounds));
++    }
++
++    private void resize(WindowContainerToken area, Rect bounds) {
++        WindowContainerTransaction wct = new WindowContainerTransaction();
++        wct.setBounds(area, bounds);
++        // Shell crops a task to its bounds only when a transition ends; applied
++        // bare, a grown area keeps showing the old crop.
++        mOrganizer.startNewTransition(TRANSIT_CHANGE, wct);
++    }
++
+     /** Deletes areas whose last task is gone. */
+     synchronized void prune() {
+         List<RunningTaskInfo> tasks = getTasks();
+@@ -122,8 +223,15 @@ final class WaydroidHostAreas {
+             return; // a failed or truncated list would delete live areas
+         }
+         ArraySet<Integer> used = new ArraySet<>();
++        ArraySet<Integer> live = new ArraySet<>();
+         for (RunningTaskInfo t : tasks) {
+             used.add(t.displayAreaFeatureId);
++            live.add(t.taskId);
++        }
++        for (int i = mSizes.size() - 1; i >= 0; i--) {
++            if (!live.contains(mSizes.keyAt(i))) {
++                mSizes.removeAt(i);
++            }
+         }
+         for (int i = mAreas.size() - 1; i >= 0; i--) {
+             if (!used.contains(mAreas.keyAt(i))) {
+@@ -146,6 +254,10 @@ final class WaydroidHostAreas {
+             Log.w(TAG, "Could not delete area " + mAreas.keyAt(index) + ": " + e);
+         }
+         mOwners.remove(mAreas.keyAt(index));
++        mAreaSizes.remove(mAreas.keyAt(index));
++        if (mAreas.keyAt(index) == mImeArea) {
++            fitIme(-1);
++        }
+         mAreas.removeAt(index);
+     }
+ 
+diff --git a/sdk/src/java/lineageos/waydroid/IPlatform.aidl b/sdk/src/java/lineageos/waydroid/IPlatform.aidl
+index 112873b3d2..076ea36c6a 100644
+--- a/sdk/src/java/lineageos/waydroid/IPlatform.aidl
++++ b/sdk/src/java/lineageos/waydroid/IPlatform.aidl
+@@ -47,4 +47,8 @@ interface IPlatform {
+     /* Hide or show the host window holding taskId: hidden apps stop. False
+      * when the task has no host window area. */
+     boolean setTaskHidden(int taskId, boolean hidden);
++
++    /* Size the host window holding taskId: its apps lay out at width x height.
++     * 0 x 0 fills the display. False when the task has no host window area. */
++    boolean setTaskSize(int taskId, int width, int height);
+ }

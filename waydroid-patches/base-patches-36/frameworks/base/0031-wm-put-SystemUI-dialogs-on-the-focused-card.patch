@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Sun, 20 Dec 2026 09:14:28 +0200
+Subject: [PATCH] wm: put SystemUI dialogs on the focused card
+
+SystemUIDialog windows such as the internet panel use
+TYPE_STATUS_BAR_SUB_PANEL. Card placement skipped that type, so the
+dialog showed on no host window.
+
+Change-Id: I8403c2ebb752f6b8f02a7597c7ca972d331fc77d
+---
+ services/core/java/com/android/server/wm/DisplayContent.java | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index a05f5b0f9b..d866c2bec9 100644
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -108,6 +108,7 @@ import static android.view.WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG;
+ import static android.view.WindowManager.LayoutParams.TYPE_KEYGUARD_DIALOG;
+ import static android.view.WindowManager.LayoutParams.TYPE_NAVIGATION_BAR;
+ import static android.view.WindowManager.LayoutParams.TYPE_NOTIFICATION_SHADE;
++import static android.view.WindowManager.LayoutParams.TYPE_STATUS_BAR_SUB_PANEL;
+ import static android.view.WindowManager.LayoutParams.TYPE_SYSTEM_ALERT;
+ import static android.view.WindowManager.LayoutParams.TYPE_SYSTEM_DIALOG;
+ import static android.view.WindowManager.LayoutParams.TYPE_SYSTEM_ERROR;
+@@ -5841,6 +5842,7 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+             case TYPE_TOAST:
+                 return waydroidCardForUid(mWaydroidTaskCards, focused, w.getOwningUid(),
+                         focusedCard);
++            case TYPE_STATUS_BAR_SUB_PANEL: // SystemUIDialog, e.g. the internet panel
+             case TYPE_SYSTEM_DIALOG:
+             case TYPE_SYSTEM_ALERT:
+             case TYPE_SYSTEM_ERROR:

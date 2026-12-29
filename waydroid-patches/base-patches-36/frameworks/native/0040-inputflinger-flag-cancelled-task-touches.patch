@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Tue, 22 Dec 2026 11:04:54 +0200
+Subject: [PATCH] inputflinger: flag cancelled task touches
+
+The dispatcher rejects ACTION_CANCEL without FLAG_CANCELED. The pointer
+then stayed down and the next touch in another app was refused.
+
+Change-Id: I2674d3a714aa05f61c0ee472701f88c86e51ba1e
+---
+ services/inputflinger/InputManager.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/services/inputflinger/InputManager.cpp b/services/inputflinger/InputManager.cpp
+index 816c9cfd51..75d57be037 100644
+--- a/services/inputflinger/InputManager.cpp
++++ b/services/inputflinger/InputManager.cpp
+@@ -373,9 +373,13 @@ status_t InputManager::injectTaskTouch(const Parcel& data, Parcel* reply) {
+     const int32_t deviceId = std::max(mTouchDeviceId.load(), 0);
+ 
+     const IdGenerator ids(IdGenerator::Source::OTHER);
++    ftl::Flags<MotionFlag> flags;
++    if ((action & AMOTION_EVENT_ACTION_MASK) == AMOTION_EVENT_ACTION_CANCEL) {
++        flags |= MotionFlag::CANCELED;
++    }
+     MotionEvent event;
+     event.initialize(ids.nextId(), deviceId, AINPUT_SOURCE_TOUCHSCREEN,
+-                     ui::LogicalDisplayId::DEFAULT, {}, action, 0, {}, 0, 0, 0,
++                     ui::LogicalDisplayId::DEFAULT, {}, action, 0, flags, 0, 0, 0,
+                      MotionClassification::NONE, ui::Transform{}, 1.0f, 1.0f,
+                      AMOTION_EVENT_INVALID_CURSOR_POSITION, AMOTION_EVENT_INVALID_CURSOR_POSITION,
+                      ui::Transform{}, downTime, eventTime, static_cast<size_t>(count),

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Wed, 16 Dec 2026 07:13:05 +0200
+Subject: [PATCH] WayDroidService: tell the host about unlock before saving
+ icons
+
+Saving every app's icon took tens of seconds and ran on unlock, so a
+launch waiting for the session waited for it too. Tell the host first,
+and do both off the unlock path.
+
+Change-Id: I2156c9d3b91f9ac164f4dba345f67f07e4f7b4a6
+---
+ .../platform/internal/WayDroidService.java    | 27 +++++++++++--------
+ 1 file changed, 16 insertions(+), 11 deletions(-)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+index 5356308f1e..be2f0e14fa 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+@@ -232,19 +232,24 @@ public class WayDroidService extends LineageSystemService {
+ 
+     @Override
+     public void onUserUnlocked(@NonNull TargetUser user) {
+-        List<ApplicationInfo> apps = mPm.getInstalledApplications(0);
+-        for (int n = 0; n < apps.size(); n++) {
+-            ApplicationInfo appInfo = apps.get(n);
++        /* The host rewrites its desktop entries before it answers, and the
++         * icons take tens of seconds with many apps. Neither may hold up unlock
++         * or BackgroundThread, which carries task focus; the host hears first. */
++        final int userId = user.getUserIdentifier();
++        new Thread(() -> {
++            if (mUM != null)
++                mUM.userUnlocked(userId);
++            List<ApplicationInfo> apps = mPm.getInstalledApplications(0);
++            for (int n = 0; n < apps.size(); n++) {
++                ApplicationInfo appInfo = apps.get(n);
+ 
+-            Intent launchIntent = getAppLaunchIntent(appInfo.packageName);
+-            if (launchIntent == null) {
+-                continue;
++                Intent launchIntent = getAppLaunchIntent(appInfo.packageName);
++                if (launchIntent == null) {
++                    continue;
++                }
++                saveApplicationIcon(appInfo.packageName);
+             }
+-            saveApplicationIcon(appInfo.packageName);
+-        }
+-        if (mUM != null) {
+-            mUM.userUnlocked(user.getUserIdentifier());
+-        }
++        }, "WaydroidUnlocked").start();
+         Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+         homeIntent.addCategory(Intent.CATEGORY_HOME);
+         ResolveInfo defaultLauncher = mPm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY);

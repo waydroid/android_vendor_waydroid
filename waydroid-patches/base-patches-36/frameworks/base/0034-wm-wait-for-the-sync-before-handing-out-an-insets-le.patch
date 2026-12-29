@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Wed, 23 Dec 2026 03:47:37 +0200
+Subject: [PATCH] wm: wait for the sync before handing out an insets leash
+
+A leash created during a transition starts hidden in the sync
+transaction. The app got it before that was applied and its own change
+was overwritten, so the keyboard could stay invisible after a turn.
+
+Change-Id: Ia5f6623fe2ec28093f331fa4925b7f516666233a
+---
+ .../android/server/wm/InsetsSourceProvider.java   | 15 ++++++++++++++-
+ .../android/server/wm/InsetsStateController.java  |  2 +-
+ 2 files changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/services/core/java/com/android/server/wm/InsetsSourceProvider.java b/services/core/java/com/android/server/wm/InsetsSourceProvider.java
+index 0575b0d308..8764c9a727 100644
+--- a/services/core/java/com/android/server/wm/InsetsSourceProvider.java
++++ b/services/core/java/com/android/server/wm/InsetsSourceProvider.java
+@@ -39,6 +39,7 @@ import android.annotation.Nullable;
+ import android.graphics.Insets;
+ import android.graphics.Point;
+ import android.graphics.Rect;
++import android.os.HandlerExecutor;
+ import android.util.Slog;
+ import android.util.SparseArray;
+ import android.util.proto.ProtoOutputStream;
+@@ -537,7 +538,19 @@ class InsetsSourceProvider {
+         updateVisibility();
+         mControl = new InsetsSourceControl(mSource.getId(), mSource.getType(), leash,
+                 initiallyVisible, surfacePosition, getInsetsHint());
+-        mStateController.notifySurfaceTransactionReady(this, getSurfaceTransactionId(leash), true);
++        final long transactionId = getSurfaceTransactionId(leash);
++        final boolean inSync = t != mWin.getPendingTransaction();
++        mStateController.notifySurfaceTransactionReady(this, transactionId, !inSync);
++        if (inSync) {
++            // A sync holds this transaction back, past the next prepareSurfaces.
++            final WindowManagerService service = mDisplayContent.mWmService;
++            t.addTransactionCommittedListener(new HandlerExecutor(service.mH), () -> {
++                synchronized (service.mGlobalLock) {
++                    onSurfaceTransactionCommitted(transactionId);
++                    mStateController.notifyPendingInsetsControlChanged();
++                }
++            });
++        }
+ 
+         ProtoLog.d(WM_DEBUG_WINDOW_INSETS,
+                 "updateControl %s for target %s", mControl, mControlTarget);
+diff --git a/services/core/java/com/android/server/wm/InsetsStateController.java b/services/core/java/com/android/server/wm/InsetsStateController.java
+index 10e30d7d37..6da5d2591c 100644
+--- a/services/core/java/com/android/server/wm/InsetsStateController.java
++++ b/services/core/java/com/android/server/wm/InsetsStateController.java
+@@ -447,7 +447,7 @@ class InsetsStateController {
+         }
+     }
+ 
+-    private void notifyPendingInsetsControlChanged() {
++    void notifyPendingInsetsControlChanged() {
+         if (mPendingTargetProvidersMap.isEmpty()) {
+             return;
+         }

@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Sat, 26 Dec 2026 14:38:59 +0200
+Subject: [PATCH] display: keep the panel's shape in the modes of a turned
+ Waydroid
+
+The host turns a window by resizing it, and the display mode follows.
+A real panel keeps its mode. Google Camera took the turned mode for a
+tiny screen and stopped following the rotation.
+
+Change-Id: I3478ca82c3ccacff65a33bc1b94be1bf1dafced8
+---
+ .../server/display/DisplayManagerService.java | 43 ++++++++++++++++++-
+ .../android/server/wm/TaskDisplayArea.java    |  7 +++
+ 2 files changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/display/DisplayManagerService.java b/services/core/java/com/android/server/display/DisplayManagerService.java
+index e032b4e332..4c45e41c69 100644
+--- a/services/core/java/com/android/server/display/DisplayManagerService.java
++++ b/services/core/java/com/android/server/display/DisplayManagerService.java
+@@ -1539,6 +1539,46 @@ public final class DisplayManagerService extends SystemService {
+         return overriddenInfo;
+     }
+ 
++    // The shape of a panel that the Waydroid host turns. Null: it never turned one.
++    private static volatile Boolean sPanelPortrait;
++
++    /** @hide */
++    public static void setPanelPortrait(boolean portrait) {
++        final Boolean last = sPanelPortrait;
++        if (last != null && last == portrait) return;
++        sPanelPortrait = portrait;
++        DisplayManagerGlobal.invalidateLocalDisplayInfoCaches();
++    }
++
++    /**
++     * Modes are the size of the panel, which does not change as a phone is turned. Waydroid's
++     * display does, and camera apps then take it for a tiny screen.
++     */
++    private static DisplayInfo withPanelShape(DisplayInfo info) {
++        final Boolean portrait = sPanelPortrait;
++        final Display.Mode current = info.getMode();
++        if (portrait == null || current.getPhysicalWidth() == current.getPhysicalHeight()
++                || current.getPhysicalHeight() > current.getPhysicalWidth() == portrait) {
++            return info;
++        }
++        final DisplayInfo turned = new DisplayInfo();
++        turned.copyFrom(info);
++        turned.supportedModes = turnModes(info.supportedModes);
++        turned.appsSupportedModes = turnModes(info.appsSupportedModes);
++        return turned;
++    }
++
++    private static Display.Mode[] turnModes(Display.Mode[] modes) {
++        final Display.Mode[] turned = new Display.Mode[modes.length];
++        for (int i = 0; i < modes.length; i++) {
++            final Display.Mode m = modes[i];
++            turned[i] = new Display.Mode(m.getModeId(), m.getPhysicalHeight(),
++                    m.getPhysicalWidth(), m.getRefreshRate(), m.getVsyncRate(),
++                    m.getAlternativeRefreshRates(), m.getSupportedHdrTypes());
++        }
++        return turned;
++    }
++
+     private DisplayInfo getDisplayInfoInternal(int displayId, int callingUid) {
+         synchronized (mSyncRoot) {
+             final LogicalDisplay display = mLogicalDisplayMapper.getDisplayLocked(displayId);
+@@ -1548,7 +1588,8 @@ public final class DisplayManagerService extends SystemService {
+                                 display.getDisplayInfoLocked(), callingUid);
+                 if (info.hasAccess(callingUid)
+                         || isUidPresentOnDisplayInternal(callingUid, displayId)) {
+-                    return info;
++                    return displayId == Display.DEFAULT_DISPLAY
++                            && callingUid >= FIRST_APPLICATION_UID ? withPanelShape(info) : info;
+                 }
+             } else if (displayId == Display.DEFAULT_DISPLAY) {
+                 Slog.e(TAG, "Default display is null for info request from uid "
+diff --git a/services/core/java/com/android/server/wm/TaskDisplayArea.java b/services/core/java/com/android/server/wm/TaskDisplayArea.java
+index d4cc2f9b8f..5716583d48 100644
+--- a/services/core/java/com/android/server/wm/TaskDisplayArea.java
++++ b/services/core/java/com/android/server/wm/TaskDisplayArea.java
+@@ -46,6 +46,7 @@ import android.app.WindowConfiguration;
+ import android.content.pm.ActivityInfo;
+ import android.content.pm.ActivityInfo.ScreenOrientation;
+ import android.content.res.Configuration;
++import android.graphics.Rect;
+ import android.os.UserHandle;
+ import android.util.Slog;
+ import android.view.Surface;
+@@ -57,6 +58,7 @@ import com.android.internal.protolog.ProtoLog;
+ import com.android.internal.util.ArrayUtils;
+ import com.android.internal.util.function.pooled.PooledLambda;
+ import com.android.internal.util.function.pooled.PooledPredicate;
++import com.android.server.display.DisplayManagerService;
+ import com.android.server.pm.UserManagerInternal;
+ import com.android.server.wm.LaunchParamsController.LaunchParams;
+ 
+@@ -1881,6 +1883,11 @@ final class TaskDisplayArea extends DisplayArea<WindowContainer> {
+ 
+     private void setHostRotation(Configuration out, int rotation) {
+         out.windowConfiguration.setDisplayRotation(rotation);
++        // Only a sensor makes it 90 or 270, so a window on a desktop does not get here.
++        if (rotation != Surface.ROTATION_0) {
++            final Rect bounds = out.windowConfiguration.getBounds();
++            DisplayManagerService.setPanelPortrait(bounds.width() > bounds.height());
++        }
+         // For camera previews, which the compositor keeps upright.
+         if (mSurfaceControl != null) {
+             getSyncTransaction().setFixedTransformHint(mSurfaceControl, rotation);
