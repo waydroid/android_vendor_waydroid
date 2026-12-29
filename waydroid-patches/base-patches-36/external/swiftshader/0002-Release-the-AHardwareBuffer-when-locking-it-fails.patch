@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Tue, 22 Dec 2026 11:04:54 +0200
+Subject: [PATCH] Release the AHardwareBuffer when locking it fails
+
+Change-Id: I5838eb9664c680d247651fc2fae4c4ba040994c9
+---
+ src/Vulkan/VkImage.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/Vulkan/VkImage.cpp b/src/Vulkan/VkImage.cpp
+index 6e0a0e589a..7d10835706 100644
+--- a/src/Vulkan/VkImage.cpp
++++ b/src/Vulkan/VkImage.cpp
+@@ -349,6 +349,7 @@ VkResult Image::prepareForExternalUseANDROID() const
+ 	AHardwareBuffer_Planes ahbPlanes = {};
+ 	if(AHardwareBuffer_lockPlanes(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, /*fence=*/-1, &ahbRect, &ahbPlanes) != 0)
+ 	{
++		AHardwareBuffer_release(ahb);
+ 		return VK_ERROR_OUT_OF_DATE_KHR;
+ 	}
+ 

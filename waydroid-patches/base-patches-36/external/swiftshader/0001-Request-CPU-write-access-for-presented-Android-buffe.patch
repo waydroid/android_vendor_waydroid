@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Tue, 22 Dec 2026 11:04:54 +0200
+Subject: [PATCH] Request CPU write access for presented Android buffers
+
+Presenting copies into the native buffer through
+AHardwareBuffer_lockPlanes, which minigbm refuses for buffers allocated
+without CPU usage. Vulkan apps stayed black.
+
+Change-Id: Ia2bcf2731905dc7ca27ab24240de2f388dfd902e
+---
+ src/Vulkan/VkPhysicalDevice.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/Vulkan/VkPhysicalDevice.cpp b/src/Vulkan/VkPhysicalDevice.cpp
+index 3265765f25..f3638c2cdc 100644
+--- a/src/Vulkan/VkPhysicalDevice.cpp
++++ b/src/Vulkan/VkPhysicalDevice.cpp
+@@ -1086,6 +1086,11 @@ void PhysicalDevice::getProperties(const VkPhysicalDeviceImageFormatInfo2 *pImag
+ 	{
+ 		ahbUsage |= AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT;
+ 	}
++	else if(pImageFormatInfo->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT))
++	{
++		// Present copies into the native buffer through AHardwareBuffer_lockPlanes.
++		ahbUsage |= AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
++	}
+ 
+ 	ahbProperties->androidHardwareBufferUsage = ahbUsage;
+ }

@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <thekit@disroot.org>
+Date: Tue, 22 Dec 2026 22:16:49 +0200
+Subject: [PATCH] Load the keyboard after a second configuration change
+
+A quick second change creates a new input view, but its onStartInputView was skipped as a duplicate. The keyboard came back empty or on the emoji page.
+
+Change-Id: I1411a8e65b6615718d756a9cc02025325bc25cd6
+---
+ java/src/com/android/inputmethod/latin/LatinIME.java | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/java/src/com/android/inputmethod/latin/LatinIME.java b/java/src/com/android/inputmethod/latin/LatinIME.java
+index b6351a5c07..b60d1f47a1 100644
+--- a/java/src/com/android/inputmethod/latin/LatinIME.java
++++ b/java/src/com/android/inputmethod/latin/LatinIME.java
+@@ -506,7 +506,10 @@ public class LatinIME extends InputMethodService implements KeyboardActionListen
+         }
+ 
+         public void onStartInputView(final EditorInfo editorInfo, final boolean restarting) {
++            // A further configuration change creates a view that has no keyboard yet.
++            final LatinIME owner = getOwnerInstance();
+             if (hasMessages(MSG_PENDING_IMS_CALLBACK)
++                    && (owner == null || owner.mKeyboardSwitcher.getKeyboard() != null)
+                     && KeyboardId.equivalentEditorInfoForKeyboard(editorInfo, mAppliedEditorInfo)) {
+                 // Typically this is the second onStartInputView after orientation changed.
+                 resetPendingImsCallback();
