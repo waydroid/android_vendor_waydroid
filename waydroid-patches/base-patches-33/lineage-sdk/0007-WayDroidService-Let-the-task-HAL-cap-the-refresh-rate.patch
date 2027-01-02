@@ -1,0 +1,129 @@
+From 7f2c4e2157caaf2b72a77dd54bca63b30574a49e Mon Sep 17 00:00:00 2001
+From: lillecarl <git@lillecarl.com>
+Date: Sat, 2 Jan 2027 16:18:31 +0100
+Subject: [PATCH] WayDroidService: Let the task HAL cap the refresh rate
+
+IPlatform.setRefreshRateCap(hz, token) caps the default display's
+refresh rate through DisplayManagerInternal while token lives. The
+hwcomposer asks for it when the compositor reports every Android
+window as suspended, so Android draws at the driver's idle rate while
+it is hidden. hz <= 0, or the death of token's process, removes the
+cap. Only the system uid, which the task HAL runs as, may call it.
+
+Assisted-By: Claude Opus 5.5
+---
+ .../platform/internal/WayDroidService.java         | 59 ++++++++++++++++++++++
+ sdk/src/java/lineageos/waydroid/IPlatform.aidl     |  6 +++
+ 2 files changed, 65 insertions(+)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+index 827bf7e..f3af7ef 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+@@ -30,12 +30,16 @@ import android.content.pm.PackageInstaller;
+ import android.content.pm.PackageManager;
+ import android.content.pm.PackageManager.NameNotFoundException;
+ import android.content.pm.ResolveInfo;
++import android.hardware.display.DisplayManagerInternal;
++import android.os.Binder;
+ import android.os.IBinder;
++import android.os.Process;
+ import android.os.RemoteException;
+ import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.provider.Settings;
+ import android.util.Log;
++import android.view.Display;
+ import android.net.Uri;
+ import android.graphics.drawable.BitmapDrawable;
+ import android.graphics.drawable.Drawable;
+@@ -48,6 +52,7 @@ import android.service.notification.StatusBarNotification;
+ 
+ import com.android.internal.content.PackageMonitor;
+ import com.android.internal.os.BackgroundThread;
++import com.android.server.LocalServices;
+ 
+ import lineageos.app.LineageContextConstants;
+ import lineageos.waydroid.AppInfo;
+@@ -89,6 +94,10 @@ public class WayDroidService extends LineageSystemService {
+     private Notifications mWaydroidNotifications = null;
+     private NotificationListenerService mSystemNotificationListener = null;
+ 
++    private final Object mRefreshCapLock = new Object();
++    private IBinder mRefreshCapToken = null;
++    private IBinder.DeathRecipient mRefreshCapDeath = null;
++
+     // Map android notification id -> host notification id
+     private Map<String, Integer> mNotificationIdMap = new HashMap<String, Integer>();
+ 
+@@ -681,5 +690,55 @@ public class WayDroidService extends LineageSystemService {
+             }
+             return Platform.ERROR_UNDEFINED;
+         }
++
++        @Override
++        public void setRefreshRateCap(float hz, IBinder token) {
++            // The task HAL runs as system. An app holding this binder must not freeze the display.
++            if (Binder.getCallingUid() != Process.SYSTEM_UID)
++                throw new SecurityException("setRefreshRateCap is for the task HAL");
++            if (token == null)
++                throw new IllegalArgumentException("token is null");
++            synchronized (mRefreshCapLock) {
++                if (token != mRefreshCapToken) {
++                    if (mRefreshCapToken != null)
++                        mRefreshCapToken.unlinkToDeath(mRefreshCapDeath, 0);
++                    final IBinder.DeathRecipient death = () -> onRefreshCapTokenDied(token);
++                    try {
++                        token.linkToDeath(death, 0);
++                    } catch (RemoteException e) {
++                        // The caller died before the call arrived: no cap.
++                        clearRefreshCapLocked();
++                        return;
++                    }
++                    mRefreshCapToken = token;
++                    mRefreshCapDeath = death;
++                }
++                applyRefreshRateCap(hz);
++            }
++        }
+     };
++
++    private void onRefreshCapTokenDied(IBinder token) {
++        synchronized (mRefreshCapLock) {
++            if (token != mRefreshCapToken)
++                return;
++            Log.i(TAG, "Refresh rate cap holder died");
++            clearRefreshCapLocked();
++        }
++    }
++
++    private void clearRefreshCapLocked() {
++        if (mRefreshCapToken != null)
++            mRefreshCapToken.unlinkToDeath(mRefreshCapDeath, 0);
++        mRefreshCapToken = null;
++        mRefreshCapDeath = null;
++        applyRefreshRateCap(0);
++    }
++
++    private void applyRefreshRateCap(float hz) {
++        final DisplayManagerInternal dmi = LocalServices.getService(DisplayManagerInternal.class);
++        if (dmi == null)
++            return;
++        dmi.setRefreshRateCap(Display.DEFAULT_DISPLAY, hz);
++    }
+ }
+diff --git a/sdk/src/java/lineageos/waydroid/IPlatform.aidl b/sdk/src/java/lineageos/waydroid/IPlatform.aidl
+index c602efa..7d3bcdf 100644
+--- a/sdk/src/java/lineageos/waydroid/IPlatform.aidl
++++ b/sdk/src/java/lineageos/waydroid/IPlatform.aidl
+@@ -35,4 +35,10 @@ interface IPlatform {
+     void settingsPutInt(int mode, String key, int value);
+     int settingsGetInt(int mode, String key);
+     String launchIntent(String action, String uri);
++
++    /**
++     * Caps the default display's refresh rate at hz while token lives.
++     * hz <= 0 removes the cap. The cap also ends when token's process dies.
++     */
++    void setRefreshRateCap(float hz, IBinder token);
+ }
