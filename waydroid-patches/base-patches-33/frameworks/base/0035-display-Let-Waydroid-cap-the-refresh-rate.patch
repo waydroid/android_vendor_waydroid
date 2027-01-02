@@ -1,0 +1,122 @@
+From f4a337a09e77e9dea473e808bfe7458f71ffba8f Mon Sep 17 00:00:00 2001
+From: lillecarl <git@lillecarl.com>
+Date: Sat, 2 Jan 2027 16:19:35 +0100
+Subject: [PATCH] display: Let Waydroid cap the refresh rate
+
+DisplayManagerInternal.setRefreshRateCap(displayId, hz) votes [0, hz]
+at PRIORITY_WAYDROID_IDLE, the new top priority. WayDroidService calls
+it while the host compositor shows no Android window, so the display
+runs at the driver's idle mode and apps draw at that rate. A cap below
+every mode is raised to the lowest mode, because no mode in range makes
+the director fall back to the default mode. hz <= 0 removes the vote.
+
+Assisted-By: Claude Opus 5.5
+---
+ .../hardware/display/DisplayManagerInternal.java   |  8 +++++
+ .../server/display/DisplayManagerService.java      |  5 +++
+ .../server/display/DisplayModeDirector.java        | 37 ++++++++++++++++++++--
+ 3 files changed, 48 insertions(+), 2 deletions(-)
+
+diff --git a/core/java/android/hardware/display/DisplayManagerInternal.java b/core/java/android/hardware/display/DisplayManagerInternal.java
+index ff80ffd..6e20625 100644
+--- a/core/java/android/hardware/display/DisplayManagerInternal.java
++++ b/core/java/android/hardware/display/DisplayManagerInternal.java
+@@ -388,6 +388,14 @@ public abstract class DisplayManagerInternal {
+      */
+     public abstract DisplayWindowPolicyController getDisplayWindowPolicyController(int displayId);
+ 
++    /**
++     * Caps the refresh rate of a display, above every other refresh rate vote.
++     *
++     * @param displayId The id of the display.
++     * @param hz The highest refresh rate; 0 or less removes the cap.
++     */
++    public abstract void setRefreshRateCap(int displayId, float hz);
++
+     /**
+      * Describes the requested power state of the display.
+      *
+diff --git a/services/core/java/com/android/server/display/DisplayManagerService.java b/services/core/java/com/android/server/display/DisplayManagerService.java
+index 909c531..1ba96c3 100644
+--- a/services/core/java/com/android/server/display/DisplayManagerService.java
++++ b/services/core/java/com/android/server/display/DisplayManagerService.java
+@@ -3937,6 +3937,11 @@ public final class DisplayManagerService extends SystemService {
+                 return null;
+             }
+         }
++
++        @Override
++        public void setRefreshRateCap(int displayId, float hz) {
++            mDisplayModeDirector.setRefreshRateCap(displayId, hz);
++        }
+     }
+ 
+     class DesiredDisplayModeSpecsObserver
+diff --git a/services/core/java/com/android/server/display/DisplayModeDirector.java b/services/core/java/com/android/server/display/DisplayModeDirector.java
+index 8c83be3..1e96fc8 100644
+--- a/services/core/java/com/android/server/display/DisplayModeDirector.java
++++ b/services/core/java/com/android/server/display/DisplayModeDirector.java
+@@ -581,6 +581,32 @@ public class DisplayModeDirector {
+         }
+     }
+ 
++    /**
++     * Caps the refresh rate of one display.
++     *
++     * @param displayId the display to cap
++     * @param hz the highest refresh rate; 0 or less removes the cap
++     */
++    public void setRefreshRateCap(int displayId, float hz) {
++        synchronized (mLock) {
++            Vote vote = null;
++            if (hz > 0) {
++                // A cap below every mode would leave no mode in range, and the director would
++                // fall back to the default mode at full rate
++                float lowest = hz;
++                Display.Mode[] modes = mSupportedModesByDisplay.get(displayId);
++                if (modes != null && modes.length > 0) {
++                    lowest = Float.MAX_VALUE;
++                    for (Display.Mode mode : modes) {
++                        lowest = Math.min(lowest, mode.getRefreshRate());
++                    }
++                }
++                vote = Vote.forRefreshRates(0f, Math.max(hz, lowest));
++            }
++            updateVoteLocked(displayId, Vote.PRIORITY_WAYDROID_IDLE, vote);
++        }
++    }
++
+     /**
+      * Returns the display mode switching type.
+      */
+@@ -1038,14 +1064,19 @@ public class DisplayModeDirector {
+         public static final int PRIORITY_PROXIMITY = 12;
+ 
+         // The Under-Display Fingerprint Sensor (UDFPS) needs the refresh rate to be locked in order
+-        // to function, so this needs to be the highest priority of all votes.
++        // to function, so this needs to be the highest priority of all votes that can apply while
++        // Android is on screen.
+         public static final int PRIORITY_UDFPS = 13;
+ 
++        // Waydroid caps the refresh rate while the host compositor shows no Android window.
++        // Nothing is on screen then, so the cap outranks every other vote.
++        public static final int PRIORITY_WAYDROID_IDLE = 14;
++
+         // Whenever a new priority is added, remember to update MIN_PRIORITY, MAX_PRIORITY, and
+         // APP_REQUEST_REFRESH_RATE_RANGE_PRIORITY_CUTOFF, as well as priorityToString.
+ 
+         public static final int MIN_PRIORITY = PRIORITY_DEFAULT_REFRESH_RATE;
+-        public static final int MAX_PRIORITY = PRIORITY_UDFPS;
++        public static final int MAX_PRIORITY = PRIORITY_WAYDROID_IDLE;
+ 
+         // The cutoff for the app request refresh rate range. Votes with priorities lower than this
+         // value will not be considered when constructing the app request refresh rate range.
+@@ -1144,6 +1175,8 @@ public class DisplayModeDirector {
+                     return "PRIORITY_USER_SETTING_PEAK_REFRESH_RATE";
+                 case PRIORITY_AUTH_OPTIMIZER_RENDER_FRAME_RATE:
+                     return "PRIORITY_AUTH_OPTIMIZER_RENDER_FRAME_RATE";
++                case PRIORITY_WAYDROID_IDLE:
++                    return "PRIORITY_WAYDROID_IDLE";
+                 default:
+                     return Integer.toString(priority);
+             }
